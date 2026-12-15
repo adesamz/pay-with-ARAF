@@ -1,12 +1,12 @@
 import type { Metadata } from 'next';
-import { AccountForm } from '@/components/account/AccountForms';
+import { CustomerRegistrationForm } from '@/components/account/CustomerRegistrationForm';
 
 export const metadata: Metadata = { title: 'Create account' };
 
 export default function CustomerRegisterPage() {
   return (
     <div className="mx-auto grid min-h-[calc(100vh-9rem)] max-w-6xl items-center gap-12 px-4 py-12 sm:px-6 lg:grid-cols-[1fr_0.85fr]">
-      <div className="mx-auto w-full max-w-md"><AccountForm mode="register" /></div>
+      <div className="mx-auto w-full max-w-md"><CustomerRegistrationForm /></div>
       <aside className="hidden rounded-2xl border border-border bg-surface p-9 lg:block">
         <p className="text-xs font-semibold uppercase tracking-[0.14em] text-gold-strong">Getting started</p>
         <h2 className="mt-4 text-3xl font-semibold leading-tight tracking-tight">A simpler way to manage credit applications.</h2>
