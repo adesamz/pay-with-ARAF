@@ -73,7 +73,7 @@ export function CustomerRegistrationForm() {
 
         <label className="flex items-start gap-2 text-sm leading-relaxed text-muted">
           <input type="checkbox" name="termsAccepted" required className="mt-1" />
-          <span>I agree to the <a href="/terms" className="font-semibold text-gold-strong underline">Terms of Service</a> and <a href="/privacy" className="font-semibold text-gold-strong underline">Privacy Policy</a>.</span>
+          <span>I agree to the Terms of Service and Privacy Policy.</span>
         </label>
 
         {notice && <p role="status" className="rounded-md border border-info/40 bg-info-soft/40 px-4 py-3 text-sm">{notice}</p>}
