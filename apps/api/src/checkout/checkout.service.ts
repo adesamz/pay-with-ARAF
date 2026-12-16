@@ -37,6 +37,13 @@ export class CheckoutService {
 
   async createSession(api: ApiContext, body: unknown, actor: Actor) {
     const input = createCheckoutSessionSchema.parse(body);
+    const linkFields = [input.customer_reference, input.customer_link_token_hash];
+    if (linkFields.some(Boolean) && !linkFields.every(Boolean)) {
+      throw new AppError('VALIDATION_FAILED', undefined, 'customer_reference and customer_link_token_hash must be sent together');
+    }
+    if (this.config.CHECKOUT_CUSTOMER_LINK_REQUIRED && !linkFields.every(Boolean)) {
+      throw new AppError('VALIDATION_FAILED', undefined, 'customer_reference and customer_link_token_hash are required');
+    }
     if (!this.config.CUSTOMER_FINANCING_ENABLED) {
       const customer = input.customer;
       const containsKycOrBankingData = !!(
@@ -163,6 +170,9 @@ export class CheckoutService {
           returnUrl: input.return_url,
           cancelUrl: input.cancel_url,
           revisesSessionId: revises?.sessionId,
+          customerReference: input.customer_reference ?? null,
+          linkTokenHash: input.customer_link_token_hash ?? null,
+          linkTokenExpiresAt: input.customer_link_token_hash ? expiresAt : null,
           expiresAt,
         },
       });

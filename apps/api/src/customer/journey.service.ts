@@ -19,6 +19,7 @@ import { WebhooksService } from '../webhooks/webhooks.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { ArafReportingService } from '../araf/araf-reporting.service';
 import { CUSTOMER_COOKIE, type AuthedRequest } from '../auth/auth.guard';
+import { decideLinkConsumption, decideOpen, linkTokenHash as hashLinkToken, summaryVisibility } from '@araf/security';
 
 export const CONSENTS = {
   IDENTITY_VERIFICATION: { version: '2026-11.1', required: true, basis: 'CONSENT', provider: 'BVN identity service', text: 'I authorise The Alternative Bank to verify my identity using my BVN and date of birth.' },
@@ -143,8 +144,13 @@ export class JourneyService {
     return s?.customerPrefillEncrypted ? this.crypto.decryptJson<MerchantPrefill>(s.customerPrefillEncrypted, `prefill:${sessionId}`) : {};
   }
 
-  async summary(sessionId: string) {
+  async summary(sessionId: string, req?: AuthedRequest) {
     const { session, app } = await this.appBySession(sessionId);
+    // A linked checkout reveals nothing (not even the order reference) to a visitor without its browser session.
+    const cookieMatches = await this.cookieMatches(app.id, req);
+    if (summaryVisibility({ linked: !!session.customerReference, cookieMatchesSession: cookieMatches }) === 'generic') {
+      return { status: 'SIGN_IN_REQUIRED' as const };
+    }
     const pre = await this.prefillFor(session.id);
     const partner = await this.prisma.partner.findUniqueOrThrow({ where: { id: session.partnerId }, select: { tradingName: true, websiteUrl: true } });
     // Websites allowed to embed this checkout (approved partner origins for this environment).
@@ -190,6 +196,43 @@ export class JourneyService {
     return this.config.CUSTOMER_FINANCING_ENABLED;
   }
 
+  /** True only when this browser holds the active customer session of this application. */
+  private async cookieMatches(applicationId: string, req?: AuthedRequest): Promise<boolean> {
+    const token = req?.cookies?.[CUSTOMER_COOKIE];
+    if (typeof token !== 'string' || !token) return false;
+    const session = await this.prisma.customerSession.findUnique({ where: { tokenHash: this.crypto.tokenHash(token) } });
+    return !!session && session.applicationId === applicationId && !session.revokedAt && session.expiresAt.getTime() > Date.now();
+  }
+
+  /**
+   * Consume a single-use link token for a checkout. Requires an authenticated customer account. This branch
+   * has no customer account layer yet, so the caller passes accountAuthenticated=false and every attempt fails
+   * closed with SIGN_IN_REQUIRED. The consumption logic is in place for when the account layer exists.
+   */
+  async link(sessionId: string, token: string, accountAuthenticated: boolean) {
+    const { session } = await this.appBySession(sessionId);
+    const decision = decideLinkConsumption(
+      {
+        id: session.id,
+        partnerId: session.partnerId,
+        environment: session.environment,
+        customerReference: session.customerReference,
+        linkTokenHash: session.linkTokenHash,
+        linkTokenExpiresAt: session.linkTokenExpiresAt,
+        linkConsumedAt: session.linkConsumedAt,
+      },
+      { sessionId, partnerId: session.partnerId, environment: session.environment, token, accountAuthenticated, now: new Date() },
+    );
+    if (!decision.ok) throw new AppError(decision.reason === 'WRONG_SESSION' ? 'LINK_TOKEN_INVALID' : decision.reason);
+    // Atomic single use: only one request can move linkConsumedAt from null.
+    const { count } = await this.prisma.checkoutSession.updateMany({
+      where: { id: session.id, linkConsumedAt: null, linkTokenHash: hashLinkToken(token) },
+      data: { linkConsumedAt: new Date() },
+    });
+    if (count !== 1) throw new AppError('LINK_TOKEN_USED');
+    return { linked: true as const };
+  }
+
   /** Start (or restart) the hosted-checkout browser session. */
   async open(sessionId: string, req: AuthedRequest, res: Response) {
     const { session, app } = await this.appBySession(sessionId);
@@ -200,6 +243,13 @@ export class JourneyService {
     if (['SUPERSEDED'].includes(session.status) || (originating && (session.expiresAt.getTime() < Date.now() || ['EXPIRED', 'CANCELLED'].includes(session.status)))) {
       throw new AppError('CHECKOUT_EXPIRED');
     }
+    // Opening issues a browser session. A visitor without this application's active session may never
+    // revoke it, and a linked checkout cannot be opened without a consumed link (see link()).
+    const cookieMatches = await this.cookieMatches(app.id, req);
+    const activeSessionExists = (await this.prisma.customerSession.count({ where: { applicationId: app.id, revokedAt: null, expiresAt: { gt: new Date() } } })) > 0;
+    const decision = decideOpen({ linked: !!session.customerReference, cookieMatchesSession: cookieMatches, activeSessionExists });
+    if (decision === 'sign_in_required') throw new AppError('SIGN_IN_REQUIRED');
+    if (decision === 'session_in_use') throw new AppError('SESSION_IN_USE');
     await this.rateLimit.hit(`cx-open:${req.ip}`, 60, 300);
     const token = randomToken('', 48);
     const csrf = randomToken('', 32);

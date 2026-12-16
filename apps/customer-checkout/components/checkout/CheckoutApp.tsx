@@ -90,7 +90,13 @@ export function CheckoutApp({ sessionId, returnAction }: { sessionId: string; re
     (async () => {
       let s: Summary;
       try {
-        s = await api.get<Summary>(base);
+        const raw = await api.get<Summary | { status: 'SIGN_IN_REQUIRED' }>(base);
+        // A linked checkout reveals nothing to a visitor without its browser session.
+        if ('status' in raw && raw.status === 'SIGN_IN_REQUIRED') {
+          setPhase({ kind: 'error', error: Object.assign(new Error('SIGN_IN_REQUIRED'), { code: 'SIGN_IN_REQUIRED' }) });
+          return;
+        }
+        s = raw as Summary;
       } catch (e) {
         setPhase({ kind: 'error', error: e });
         return;

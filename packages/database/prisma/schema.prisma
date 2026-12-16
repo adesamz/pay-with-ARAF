@@ -562,6 +562,12 @@ model CheckoutSession {
   cancelUrl          String
   revisesSessionId   String?
   supersededById     String?
+  /// Opaque, partner-computed reference to the merchant's customer account (never an email or phone).
+  customerReference  String?
+  /// SHA-256 of the single-use link token the partner issued to the authenticated customer. The raw token is never stored.
+  linkTokenHash      String?       @unique
+  linkTokenExpiresAt DateTime?
+  linkConsumedAt     DateTime?
   /// Customer details the merchant already collected (AES-GCM, AAD prefill:<session id>). Never returned to the merchant.
   customerPrefillEncrypted String?
   expiresAt          DateTime

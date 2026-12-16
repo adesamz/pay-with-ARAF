@@ -88,6 +88,8 @@ const schema = z.object({
   BACKUP_CARD_REQUIRED: z.enum(['true', 'false']).default('true').transform((v) => v === 'true'),
   /** Enables BVN/credit/financing steps only after the approved ARAF integration is ready. */
   CUSTOMER_FINANCING_ENABLED: z.enum(['true', 'false']).default('false').transform((v) => v === 'true'),
+  /** Checkout sessions must carry a customer reference and link-token hash, so only the owner can open them. */
+  CHECKOUT_CUSTOMER_LINK_REQUIRED: z.enum(['true', 'false']).default('false').transform((v) => v === 'true'),
   SANDBOX_OTP_VIA_MERCHANT_EMAIL: z.enum(['true', 'false']).default('false').transform((v) => v === 'true'),
 });
 
@@ -115,6 +117,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   if (isProd) {
     if (c.PLATFORM_ENVIRONMENT !== 'PRODUCTION') problems.push('production deployments must serve PRODUCTION records');
     if (!c.COOKIE_SECURE) problems.push('COOKIE_SECURE must be true');
+    if (!c.CHECKOUT_CUSTOMER_LINK_REQUIRED) problems.push('CHECKOUT_CUSTOMER_LINK_REQUIRED must be true in production');
     if (c.WEBHOOK_ALLOW_PRIVATE_NETWORKS) problems.push('WEBHOOK_ALLOW_PRIVATE_NETWORKS must be false');
     if (Number(env.RATE_LIMIT_MULTIPLIER ?? 1) !== 1) problems.push('RATE_LIMIT_MULTIPLIER must not be set in production');
     for (const url of [c.PUBLIC_API_URL, c.CHECKOUT_BASE_URL, c.PARTNER_PORTAL_URL, c.ADMIN_PORTAL_URL]) {

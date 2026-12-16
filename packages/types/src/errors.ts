@@ -51,6 +51,11 @@ export const ERRORS = {
   DUPLICATE_CHECKOUT: E(409, 'An active checkout session already exists for this order.', 'PARTNER'),
   VENDOR_NOT_ELIGIBLE: E(422, 'The vendor is not approved for financing.', 'PARTNER'),
   CHECKOUT_EXPIRED: E(410, 'This checkout session has expired. Please return to the merchant to start again.', 'CUSTOMER'),
+  SIGN_IN_REQUIRED: E(401, 'Sign in to continue this checkout.', 'CUSTOMER'),
+  SESSION_IN_USE: E(409, 'This checkout is already open in another browser. Return to that browser to continue.', 'CUSTOMER'),
+  LINK_TOKEN_INVALID: E(401, 'This checkout link is not valid for your account. Start again from Dear & Daily.', 'CUSTOMER'),
+  LINK_TOKEN_EXPIRED: E(410, 'This checkout link has expired. Start again from Dear & Daily.', 'CUSTOMER'),
+  LINK_TOKEN_USED: E(409, 'This checkout link has already been used. Start again from Dear & Daily.', 'CUSTOMER'),
   // Customer journey
   INVALID_BVN: E(422, 'Please enter a valid 11-digit BVN.', 'CUSTOMER'),
   IDENTITY_MISMATCH: E(422, 'We could not verify these details. Please check your BVN and date of birth.', 'CUSTOMER'),

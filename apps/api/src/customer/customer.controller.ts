@@ -31,8 +31,20 @@ export class CustomerController {
 
   @Get()
   @Public()
-  summary(@Param('sessionId') sessionId: string) {
-    return this.journey.summary(sessionId);
+  summary(@Param('sessionId') sessionId: string, @Ctx() req: AuthedRequest) {
+    return this.journey.summary(sessionId, req);
+  }
+
+  /**
+   * Link the authenticated customer account to a linked checkout with its single-use token. Customer account
+   * sign-in is not available in this branch, so the call is refused with SIGN_IN_REQUIRED.
+   */
+  @Post('link')
+  @HttpCode(200)
+  @Public()
+  link(@Param('sessionId') sessionId: string, @Body() body: unknown) {
+    const { token } = z.object({ token: z.string().min(32).max(128) }).strict().parse(body);
+    return this.journey.link(sessionId, token, false);
   }
 
   @Post('open')
