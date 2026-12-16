@@ -97,6 +97,7 @@ export class AuthGuard implements CanActivate {
       case 'apiKey':
         return this.apiKey(req, spec.scope);
       case 'customer':
+        if (!this.config.CUSTOMER_FINANCING_ENABLED) throw new AppError('ARAF_UNAVAILABLE');
         return this.customer(req, spec.requireAuthenticated);
     }
   }

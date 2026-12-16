@@ -37,6 +37,22 @@ export class CheckoutService {
 
   async createSession(api: ApiContext, body: unknown, actor: Actor) {
     const input = createCheckoutSessionSchema.parse(body);
+    if (!this.config.CUSTOMER_FINANCING_ENABLED) {
+      const customer = input.customer;
+      const containsKycOrBankingData = !!(
+        customer.bvn ||
+        customer.date_of_birth ||
+        customer.gender ||
+        customer.income_type ||
+        customer.employer_name ||
+        customer.business_name ||
+        customer.nature_of_business ||
+        customer.altbank_account_number
+      );
+      if (containsKycOrBankingData || (input.customer_equity_amount ?? 0) > 0) {
+        throw new AppError('ARAF_UNAVAILABLE', undefined, 'Financing and identity collection are not enabled in this checkout environment.');
+      }
+    }
     const env = api.environment;
     const partner = await this.prisma.partner.findUniqueOrThrow({ where: { id: api.partnerId } });
     const config = await this.ctx.partnerConfig(api.partnerId);

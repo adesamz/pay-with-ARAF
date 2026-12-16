@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Alert, Button, Skeleton, Stepper, createApiClient, formatNaira } from '@araf/ui';
+import { Alert, Button, Logo, Skeleton, Stepper, createApiClient, formatNaira } from '@araf/ui';
 import { base as baseOf, errorCode, safeHref, type Api } from '@/lib/api';
 import { FAST_POLL, SLOW_POLL, STEPS, stageIndex } from '@/lib/journey';
 import type { Summary, View } from '@/lib/types';
@@ -41,7 +41,7 @@ function writeStored(id: string, token: string | null) {
   }
 }
 
-type Phase = { kind: 'loading' } | { kind: 'ready' } | { kind: 'expired'; reason?: string } | { kind: 'error'; error: unknown };
+type Phase = { kind: 'loading' } | { kind: 'ready' } | { kind: 'checkout-only' } | { kind: 'expired'; reason?: string } | { kind: 'error'; error: unknown };
 
 export function CheckoutApp({ sessionId, returnAction }: { sessionId: string; returnAction?: ReturnAction }) {
   const tokenRef = useRef<string | null>(null);
@@ -96,6 +96,10 @@ export function CheckoutApp({ sessionId, returnAction }: { sessionId: string; re
         return;
       }
       setSummary(s);
+      if (!s.financing_enabled) {
+        setPhase({ kind: 'checkout-only' });
+        return;
+      }
       const stored = readStored(sessionId);
       if (stored) {
         tokenRef.current = stored;
@@ -279,6 +283,7 @@ export function CheckoutApp({ sessionId, returnAction }: { sessionId: string; re
   }, [view]);
 
   if (phase.kind === 'loading' || (phase.kind === 'ready' && (!summary || !view))) return <LoadingScreen summary={summary} />;
+  if (phase.kind === 'checkout-only' && summary) return <CheckoutOnlyScreen summary={summary} />;
   if (phase.kind === 'expired' || phase.kind === 'error' || !summary || !view) {
     return <UnavailableScreen summary={summary} phase={phase} onRetry={() => window.location.reload()} />;
   }
@@ -355,6 +360,44 @@ export function CheckoutApp({ sessionId, returnAction }: { sessionId: string; re
         {summary.sandbox && <SandboxTools />}
       </div>
     </CheckoutContextProvider>
+  );
+}
+
+function CheckoutOnlyScreen({ summary }: { summary: Summary }) {
+  const returnUrl = safeHref(summary.return_url);
+  const cancelUrl = safeHref(summary.cancel_url);
+  return (
+    <div className="min-h-screen bg-bg">
+      <header className="border-b border-border bg-surface">
+        <div className="mx-auto flex h-16 max-w-5xl items-center px-4 sm:px-6"><Logo /></div>
+      </header>
+      <main className="mx-auto max-w-3xl space-y-5 px-4 py-8 sm:px-6">
+        <section className="rounded-lg border border-border bg-surface p-5 sm:p-7">
+          <p className="text-sm font-medium text-gold-strong">Dear & Daily · Order {summary.merchant_order_reference}</p>
+          <h1 className="mt-2 text-2xl font-semibold text-fg">Your order is ready for Pay with ARAF</h1>
+          <p className="mt-2 text-sm leading-6 text-muted">This checkout connection is being prepared. The financing application is not enabled in this sandbox yet, so no BVN is requested, no credit decision is made, and no payment or settlement is confirmed here.</p>
+          <div className="mt-5 rounded-md border border-gold-strong/30 bg-gold-soft/30 p-4 text-sm text-fg">
+            Checkout status: <strong>Pending</strong> · Financing status: <strong>Not started</strong>
+          </div>
+          <div className="mt-6 divide-y divide-border">
+            {summary.items.map((item, index) => (
+              <div key={`${item.name}-${index}`} className="flex items-start justify-between gap-4 py-3 text-sm">
+                <span className="min-w-0"><span className="block font-medium text-fg">{item.name}</span><span className="text-muted">Qty {item.quantity}</span></span>
+                <span className="shrink-0 tabular-nums text-fg">{formatNaira(item.line_amount)}</span>
+              </div>
+            ))}
+          </div>
+          <dl className="mt-4 flex justify-between border-t border-border pt-4 text-lg font-semibold text-fg">
+            <dt>Total · NGN</dt><dd className="tabular-nums">{formatNaira(summary.amount)}</dd>
+          </dl>
+          <p className="mt-3 text-xs text-muted">No deposit or upfront payment is being requested. Your Dear & Daily order remains unpaid until the approved financing and settlement flow is connected.</p>
+          <div className="mt-6 flex flex-wrap gap-3">
+            {(returnUrl || cancelUrl) && <a className="inline-flex min-h-11 items-center justify-center rounded-md bg-gold px-5 font-semibold text-fg" href={returnUrl ?? cancelUrl!}>Return to Dear & Daily</a>}
+            <span className="inline-flex min-h-11 items-center text-sm text-muted">Checkout reference: <code className="ml-2 font-mono">{summary.session_id}</code></span>
+          </div>
+        </section>
+      </main>
+    </div>
   );
 }
 

@@ -12,6 +12,7 @@ export interface CustomerStatus {
 export interface Summary {
   session_id: string;
   application_reference: string;
+  merchant_order_reference: string;
   partner: { name: string; website: string | null };
   currency: 'NGN';
   amount: number;
@@ -27,6 +28,7 @@ export interface Summary {
   superseded_by: string | null;
   sandbox: boolean;
   identity_verified: boolean;
+  financing_enabled: boolean;
 }
 
 export interface Offer {

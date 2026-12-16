@@ -155,6 +155,7 @@ export class JourneyService {
       session_id: session.id,
       application_reference: app.reference,
       partner: { name: partner.tradingName, website: partner.websiteUrl },
+      merchant_order_reference: session.order.merchantOrderReference,
       currency: 'NGN',
       amount: n(session.amountKobo),
       items: session.order.items.map((i) => ({ name: i.name, quantity: i.quantity, unit_amount: n(i.unitAmountKobo), line_amount: n(i.lineAmountKobo), category: i.category })),
@@ -181,7 +182,12 @@ export class JourneyService {
       superseded_by: session.supersededById,
       sandbox: app.environment === 'SANDBOX',
       identity_verified: !['CREATED', 'IDENTITY_PENDING'].includes(app.status),
+      financing_enabled: this.config.CUSTOMER_FINANCING_ENABLED,
     };
+  }
+
+  financingEnabled() {
+    return this.config.CUSTOMER_FINANCING_ENABLED;
   }
 
   /** Start (or restart) the hosted-checkout browser session. */

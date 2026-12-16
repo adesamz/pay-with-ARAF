@@ -39,6 +39,7 @@ export class CustomerController {
   @HttpCode(200)
   @Public()
   open(@Param('sessionId') sessionId: string, @Ctx() req: AuthedRequest, @Res({ passthrough: true }) res: Response) {
+    if (!this.journey.financingEnabled()) throw new AppError('ARAF_UNAVAILABLE');
     return this.journey.open(sessionId, req, res);
   }
 

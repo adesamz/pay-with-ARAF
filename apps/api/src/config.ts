@@ -86,6 +86,8 @@ const schema = z.object({
   CARD_CHECK_AMOUNT_KOBO: z.coerce.number().int().min(5000).max(100000).default(5000),
   /** Customers must add a backup card before booking (true) or may skip it (false). */
   BACKUP_CARD_REQUIRED: z.enum(['true', 'false']).default('true').transform((v) => v === 'true'),
+  /** Enables BVN/credit/financing steps only after the approved ARAF integration is ready. */
+  CUSTOMER_FINANCING_ENABLED: z.enum(['true', 'false']).default('false').transform((v) => v === 'true'),
   SANDBOX_OTP_VIA_MERCHANT_EMAIL: z.enum(['true', 'false']).default('false').transform((v) => v === 'true'),
 });
 
@@ -125,6 +127,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   if (c.RESEND_API_KEY && !c.EMAIL_FROM) problems.push('EMAIL_FROM is required when RESEND_API_KEY is set');
   if (!c.RESEND_API_KEY && c.EMAIL_FROM) problems.push('RESEND_API_KEY is required when EMAIL_FROM is set');
   if ((c.ARAF_MODE === 'connected' || c.ARAF_SSO_ENABLED) && (!c.ARAF_BASE_URL || !c.ARAF_INTEGRATION_SECRET)) problems.push('ARAF_BASE_URL and ARAF_INTEGRATION_SECRET are required to connect to ARAF');
+  if (c.CUSTOMER_FINANCING_ENABLED && c.APP_ENV !== 'test' && c.ARAF_MODE !== 'connected') problems.push('CUSTOMER_FINANCING_ENABLED requires the approved ARAF connection');
   if (isProd && c.ARAF_BASE_URL && !c.ARAF_BASE_URL.startsWith('https://')) problems.push('ARAF_BASE_URL must use https');
   if (isProd && c.STAFF_EMAIL_DOMAINS.split(',').some((d) => d.trim().endsWith('.example'))) problems.push('STAFF_EMAIL_DOMAINS must not include example domains in production');
   if (c.SEEDFI_MODE === 'connected' && (!c.SEEDFI_BASE_URL || !c.SEEDFI_API_KEY)) problems.push('SEEDFI_BASE_URL and SEEDFI_API_KEY are required when SEEDFI_MODE=connected');
