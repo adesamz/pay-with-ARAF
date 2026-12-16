@@ -1,13 +1,13 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
-import { AccountForm } from '@/components/account/AccountForms';
+import { CustomerLoginForm } from '@/components/account/CustomerAuthForms';
 
 export const metadata: Metadata = { title: 'Sign in' };
 
 export default function CustomerLoginPage() {
   return (
     <div className="mx-auto grid min-h-[calc(100vh-9rem)] max-w-6xl items-center gap-12 px-4 py-12 sm:px-6 lg:grid-cols-[1fr_0.85fr]">
-      <div className="mx-auto w-full max-w-md"><AccountForm mode="login" /></div>
+      <div className="mx-auto w-full max-w-md"><CustomerLoginForm /></div>
       <aside className="hidden overflow-hidden rounded-2xl bg-[#102b2a] p-9 text-white lg:block">
         <p className="text-xs font-semibold uppercase tracking-[0.16em] text-[#d9c28a]">One account. Connected services.</p>
         <h2 className="mt-4 text-3xl font-semibold leading-tight">Your credit journey, in one place.</h2>
