@@ -186,9 +186,12 @@ export function AccountForm({ mode }: { mode: 'login' | 'register' }) {
       {message && <p role="alert" className="mt-4 rounded-md border border-warning/40 bg-warning-soft/40 px-4 py-3 text-sm">{message}</p>}
       {!registering && (
         <div className="mt-6 space-y-2">
-          <p className="text-center text-xs text-muted">Other ways to sign in</p>
-          <button type="button" disabled title="Not available in this demo yet" className="h-11 w-full rounded-md border border-border-strong text-sm font-semibold text-muted">Continue with Google (coming soon)</button>
-          <button type="button" disabled title="Not available in this demo yet" className="h-11 w-full rounded-md border border-border-strong text-sm font-semibold text-muted">Sign in with OTP (coming soon)</button>
+          <p className="text-center text-xs text-muted">Second step</p>
+          <div className="grid gap-2">
+            <label className="flex items-center gap-3 rounded-md border border-border-strong px-4 py-3 text-sm"><input type="radio" name="method" value="authenticator" checked readOnly className="size-4 accent-plum" /><span className="font-medium">Google Authenticator</span></label>
+            <label className="flex items-center gap-3 rounded-md border border-border px-4 py-3 text-sm text-muted"><input type="radio" name="method" value="email" disabled className="size-4" /><span>Email code (coming soon)</span></label>
+            <label className="flex items-center gap-3 rounded-md border border-border px-4 py-3 text-sm text-muted"><input type="radio" name="method" value="phone" disabled className="size-4" /><span>Phone code (coming soon)</span></label>
+          </div>
         </div>
       )}
       <p className="mt-6 text-center text-sm text-muted">{registering ? 'Already set up?' : "Don't have an account?"}{' '}<Link href={registering ? '/account/login' : '/account/register'} className="font-semibold text-gold-strong hover:underline">{registering ? 'Sign in' : 'Register'}</Link></p>
