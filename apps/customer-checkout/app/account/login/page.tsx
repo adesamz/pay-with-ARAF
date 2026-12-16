@@ -1,5 +1,4 @@
 import type { Metadata } from 'next';
-import Link from 'next/link';
 import { CustomerLoginForm } from '@/components/account/CustomerAuthForms';
 
 export const metadata: Metadata = { title: 'Sign in' };
