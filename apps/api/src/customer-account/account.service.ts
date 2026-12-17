@@ -47,8 +47,9 @@ function base32Encode(bytes: Buffer): string {
     value = (value << 8) | byte;
     bits += 8;
     while (bits >= 5) {
-      output += alphabet[(value >>> (bits - 5)) & 31];
       bits -= 5;
+      output += alphabet[(value >>> bits) & 31];
+      value &= (1 << bits) - 1;
     }
   }
   if (bits > 0) output += alphabet[(value << (5 - bits)) & 31];
@@ -66,8 +67,9 @@ function base32Decode(value: string): Buffer {
     buffer = (buffer << 5) | index;
     bits += 5;
     if (bits >= 8) {
-      output.push((buffer >>> (bits - 8)) & 255);
       bits -= 8;
+      output.push((buffer >>> bits) & 255);
+      buffer &= (1 << bits) - 1;
     }
   }
   return Buffer.from(output);
@@ -337,6 +339,7 @@ export class AccountService {
   }
 
   async verifyAuthenticatorEnrollment(accountId: string, code: string, req: { actor: Actor }) {
+    await this.rateLimit.hit(`customer-totp-enroll:${accountId}`, 5, 300);
     const credential = await this.prisma.customerPortalAuthenticator.findUnique({ where: { loginAccountId: accountId } });
     if (!credential) throw new AppError('VALIDATION_FAILED', undefined, 'Start authenticator setup first.');
     if (credential.verifiedAt) return { enabled: true };
