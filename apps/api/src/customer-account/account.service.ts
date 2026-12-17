@@ -1,4 +1,5 @@
-import { randomUUID } from 'node:crypto';
+import { createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
+import QRCode from 'qrcode';
 import { Inject, Injectable } from '@nestjs/common';
 import type { Response } from 'express';
 import { maskEmail, maskPhone, randomBase62, randomToken, sha256Hex } from '@araf/security';
@@ -35,6 +36,65 @@ export const DOCUMENTS = {
   },
 } as const;
 export type DocumentType = keyof typeof DOCUMENTS;
+
+export const CUSTOMER_MFA_COOKIE = 'araf_customer_mfa_challenge';
+
+function base32Encode(bytes: Buffer): string {
+  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+  let bits = 0;
+  let value = 0;
+  let output = '';
+  for (const byte of bytes) {
+    value = (value << 8) | byte;
+    bits += 8;
+    while (bits >= 5) {
+      output += alphabet[(value >>> (bits - 5)) & 31];
+      bits -= 5;
+    }
+  }
+  if (bits > 0) output += alphabet[(value << (5 - bits)) & 31];
+  return output;
+}
+
+function base32Decode(value: string): Buffer {
+  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+  let bits = 0;
+  let buffer = 0;
+  const output: number[] = [];
+  for (const char of value.toUpperCase().replace(/=+$/g, '').replace(/\\s/g, '')) {
+    const index = alphabet.indexOf(char);
+    if (index < 0) throw new Error('Invalid TOTP secret');
+    buffer = (buffer << 5) | index;
+    bits += 5;
+    if (bits >= 8) {
+      output.push((buffer >>> (bits - 8)) & 255);
+      bits -= 8;
+    }
+  }
+  return Buffer.from(output);
+}
+
+function totpAt(secret: string, step: number): string {
+  const counter = Buffer.alloc(8);
+  counter.writeBigUInt64BE(BigInt(step));
+  const digest = createHmac('sha1', base32Decode(secret)).update(counter).digest();
+  const offset = digest[digest.length - 1] & 0x0f;
+  const binary = ((digest[offset] & 0x7f) << 24) | ((digest[offset + 1] & 0xff) << 16) |
+    ((digest[offset + 2] & 0xff) << 8) | (digest[offset + 3] & 0xff);
+  return String(binary % 1_000_000).padStart(6, '0');
+}
+
+function matchingTotpStep(secret: string, code: string, now = Date.now()): number | null {
+  if (!/^\\d{6}$/.test(code)) return null;
+  const current = Math.floor(now / 30_000);
+  const supplied = Buffer.from(code);
+  for (const step of [current - 1, current, current + 1]) {
+    if (step < 0) continue;
+    const expected = Buffer.from(totpAt(secret, step));
+    if (timingSafeEqual(expected, supplied)) return step;
+  }
+  return null;
+}
 
 const APPROVED_STATES = ['FINANCING_APPROVED', 'DOCUMENTATION_PENDING', 'MANDATE_PENDING', 'BOOKING_PENDING', 'FINANCING_BOOKED', 'VENDOR_PAYMENT_PENDING', 'VENDOR_PAYMENT_CONFIRMED', 'RELEASE_AUTHORIZED', 'GOODS_DISPATCHED', 'GOODS_DELIVERED', 'COMPLETED'] as const;
 const BOOKED_STATES = ['FINANCING_BOOKED', 'VENDOR_PAYMENT_PENDING', 'VENDOR_PAYMENT_CONFIRMED', 'RELEASE_AUTHORIZED', 'GOODS_DISPATCHED', 'GOODS_DELIVERED', 'COMPLETED'] as const;
@@ -251,6 +311,102 @@ export class AccountService {
     });
     res.cookie(CUSTOMER_PORTAL_COOKIE, token, { httpOnly: true, secure: this.config.COOKIE_SECURE, sameSite: 'lax', path: '/', maxAge: PORTAL_ABSOLUTE_MS });
     return { csrf_token: csrf };
+  }
+
+  async authenticatorStatus(accountId: string) {
+    const credential = await this.prisma.customerPortalAuthenticator.findUnique({ where: { loginAccountId: accountId }, select: { verifiedAt: true } });
+    return { enabled: !!credential?.verifiedAt };
+  }
+
+  async beginAuthenticatorEnrollment(accountId: string) {
+    const account = await this.prisma.customerPortalAccount.findUnique({ where: { id: accountId }, select: { email: true, status: true } });
+    if (!account || account.status !== 'ACTIVE') throw new AppError('UNAUTHENTICATED');
+    const current = await this.prisma.customerPortalAuthenticator.findUnique({ where: { loginAccountId: accountId } });
+    if (current?.verifiedAt) throw new AppError('CONFLICT', undefined, 'An authenticator is already enabled for this account.');
+
+    const secret = base32Encode(randomBytes(20));
+    const encrypted = this.crypto.encrypt(secret, `customer-portal-totp:${accountId}`);
+    await this.prisma.customerPortalAuthenticator.upsert({
+      where: { loginAccountId: accountId },
+      create: { loginAccountId: accountId, secretEncrypted: encrypted },
+      update: { secretEncrypted: encrypted, verifiedAt: null, lastUsedStep: null },
+    });
+    const issuer = 'Pay with ARAF';
+    const label = encodeURIComponent(`${issuer}:${account.email}`);
+    const uri = `otpauth://totp/${label}?secret=${secret}&issuer=${encodeURIComponent(issuer)}&algorithm=SHA1&digits=6&period=30`;
+    const qrCode = await QRCode.toDataURL(uri, { errorCorrectionLevel: 'M', margin: 2, width: 280 });
+    return { qr_code_data_url: qrCode, manual_entry_key: secret, issuer, account: account.email };
+  }
+
+  async verifyAuthenticatorEnrollment(accountId: string, code: string, req: { actor: Actor }) {
+    const credential = await this.prisma.customerPortalAuthenticator.findUnique({ where: { loginAccountId: accountId } });
+    if (!credential) throw new AppError('VALIDATION_FAILED', undefined, 'Start authenticator setup first.');
+    if (credential.verifiedAt) return { enabled: true };
+    let secret: string;
+    try { secret = this.crypto.decrypt(credential.secretEncrypted, `customer-portal-totp:${accountId}`); }
+    catch { throw new AppError('INTERNAL_ERROR'); }
+    const step = matchingTotpStep(secret, code);
+    if (step === null) throw new AppError('UNAUTHENTICATED', undefined, 'The authenticator code is invalid or expired.');
+    const updated = await this.prisma.customerPortalAuthenticator.updateMany({
+      where: { id: credential.id, verifiedAt: null, lastUsedStep: null },
+      data: { verifiedAt: new Date(), lastUsedStep: BigInt(step) },
+    });
+    if (updated.count !== 1) throw new AppError('CONFLICT', undefined, 'Authenticator setup changed. Please start again.');
+    await this.audit.record({ ...req.actor, type: 'CUSTOMER', id: accountId }, {
+      action: 'customer.authenticator.enabled', resourceType: 'CUSTOMER_PORTAL_ACCOUNT', resourceId: accountId,
+      after: { method: 'TOTP' },
+    });
+    return { enabled: true };
+  }
+
+  private async createAuthenticatorChallenge(accountId: string, returnTo: string, res: Response) {
+    const token = randomToken('', 48);
+    await this.prisma.customerPortalAuthenticatorChallenge.create({
+      data: { loginAccountId: accountId, tokenHash: this.crypto.tokenHash(token), returnTo, expiresAt: new Date(Date.now() + 5 * 60_000) },
+    });
+    res.cookie(CUSTOMER_MFA_COOKIE, token, {
+      httpOnly: true, secure: this.config.COOKIE_SECURE, sameSite: 'strict',
+      path: '/api/customer/auth/dear-daily/mfa', maxAge: 5 * 60_000,
+    });
+  }
+
+  async verifyAuthenticatorLogin(code: string, challengeToken: string, res: Response, req: { actor: Actor; ip?: string; userAgent?: string }) {
+    if (!challengeToken || challengeToken.length > 512) throw new AppError('UNAUTHENTICATED');
+    const tokenHash = this.crypto.tokenHash(challengeToken);
+    await this.rateLimit.hit(`customer-totp-challenge:${tokenHash}`, 5, 300);
+    const challenge = await this.prisma.customerPortalAuthenticatorChallenge.findUnique({ where: { tokenHash } });
+    const now = new Date();
+    if (!challenge || challenge.consumedAt || challenge.expiresAt <= now || challenge.attempts >= 5) throw new AppError('UNAUTHENTICATED');
+    const credential = await this.prisma.customerPortalAuthenticator.findUnique({ where: { loginAccountId: challenge.loginAccountId } });
+    if (!credential?.verifiedAt) throw new AppError('UNAUTHENTICATED');
+    let secret: string;
+    try { secret = this.crypto.decrypt(credential.secretEncrypted, `customer-portal-totp:${challenge.loginAccountId}`); }
+    catch { throw new AppError('INTERNAL_ERROR'); }
+    const step = matchingTotpStep(secret, code);
+    if (step === null || (credential.lastUsedStep !== null && BigInt(step) <= credential.lastUsedStep)) {
+      await this.prisma.customerPortalAuthenticatorChallenge.updateMany({ where: { id: challenge.id, consumedAt: null }, data: { attempts: { increment: 1 } } });
+      throw new AppError('UNAUTHENTICATED', undefined, 'The authenticator code is invalid or has already been used.');
+    }
+    const claimed = await this.prisma.$transaction(async (tx) => {
+      const c = await tx.customerPortalAuthenticatorChallenge.updateMany({
+        where: { id: challenge.id, consumedAt: null, expiresAt: { gt: now }, attempts: { lt: 5 } },
+        data: { consumedAt: now },
+      });
+      if (c.count !== 1) return false;
+      const m = await tx.customerPortalAuthenticator.updateMany({
+        where: { id: credential.id, OR: [{ lastUsedStep: null }, { lastUsedStep: { lt: BigInt(step) } }] },
+        data: { lastUsedStep: BigInt(step) },
+      });
+      return m.count === 1;
+    });
+    if (!claimed) throw new AppError('UNAUTHENTICATED');
+    const session = await this.createPortalAccountSession(challenge.loginAccountId, 'DD_SSO_TOTP', res);
+    res.clearCookie(CUSTOMER_MFA_COOKIE, { path: '/api/customer/auth/dear-daily/mfa', sameSite: 'strict', secure: this.config.COOKIE_SECURE });
+    await this.audit.record({ ...req.actor, type: 'CUSTOMER', id: challenge.loginAccountId }, {
+      action: 'customer.authenticator.login_verified', resourceType: 'CUSTOMER_PORTAL_ACCOUNT', resourceId: challenge.loginAccountId,
+      after: { method: 'TOTP' },
+    });
+    return { ok: true, csrf_token: session.csrf_token, return_to: challenge.returnTo };
   }
 
   supabaseAuthEnabled() {
