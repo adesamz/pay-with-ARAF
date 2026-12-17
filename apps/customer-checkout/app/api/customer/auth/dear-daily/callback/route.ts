@@ -65,7 +65,7 @@ export async function GET(req: NextRequest) {
   }
 
   const returnTo =
-    typeof data.return_to === 'string' && data.return_to.startsWith('/') && !data.return_to.startsWith('//')
+    typeof data.return_to === 'string' && data.return_to.startsWith('/') && !data.return_to.startsWith('//') && !data.return_to.includes('\\')
       ? data.return_to
       : '/account';
 
