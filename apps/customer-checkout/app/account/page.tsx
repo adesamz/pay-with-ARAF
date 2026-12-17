@@ -1,7 +1,7 @@
 'use client';
 
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { Alert, ApiError, Badge, Button, Field, Input, Logo, Skeleton, ThemeToggle, createApiClient, formatDate, formatDateTime, formatNaira } from '@araf/ui';
+import { Alert, ApiError, Badge, Button, Field, Input, Logo, Skeleton, ThemeToggle, TotpQr, createApiClient, formatDate, formatDateTime, formatNaira } from '@araf/ui';
 
 /**
  * ARAF customer dashboard: the permanent, customer-facing home of every registered ARAF customer, whichever merchant
@@ -406,7 +406,7 @@ function DocumentsTab({ api }: { api: Api }) {
 
 function ProfileTab({ profile, api }: { profile: Profile; api: ReturnType<typeof createApiClient> }) {
   const [authenticatorEnabled, setAuthenticatorEnabled] = useState(false);
-  const [enrollment, setEnrollment] = useState<{ qr_code_data_url: string; manual_entry_key: string } | null>(null);
+  const [enrollment, setEnrollment] = useState<{ otpauth_uri: string; manual_entry_key: string } | null>(null);
   const [authCode, setAuthCode] = useState('');
   const [authBusy, setAuthBusy] = useState(false);
   const [authError, setAuthError] = useState('');
@@ -420,7 +420,7 @@ function ProfileTab({ profile, api }: { profile: Profile; api: ReturnType<typeof
   const startAuthenticator = async () => {
     setAuthBusy(true); setAuthError('');
     try {
-      const result = await api.post<{ qr_code_data_url: string; manual_entry_key: string }>('/api/customer/auth/authenticator/enroll', {});
+      const result = await api.post<{ otpauth_uri: string; manual_entry_key: string }>('/api/customer/auth/authenticator/enroll', {});
       setEnrollment(result);
     } catch {
       setAuthError('Authenticator setup could not start. Please try again.');
@@ -460,7 +460,7 @@ function ProfileTab({ profile, api }: { profile: Profile; api: ReturnType<typeof
         ) : enrollment ? (
           <div className="space-y-3">
             <p className="text-sm text-muted">Open Google Authenticator, tap the plus (+), choose “Scan a QR code”, and scan this code.</p>
-            <img src={enrollment.qr_code_data_url} alt="Pay with ARAF authenticator setup QR code" className="mx-auto h-56 w-56 rounded-md border border-border bg-white p-2" />
+            <TotpQr uri={enrollment.otpauth_uri} className="mx-auto" />
             <div><p className="text-xs text-muted">Can't scan? Enter this setup key manually in Google Authenticator.</p><p className="mt-1 break-all rounded-md bg-surface-subtle p-2 font-mono text-sm">{enrollment.manual_entry_key}</p></div>
             <Field label="6-digit verification code"><Input value={authCode} onChange={(value) => setAuthCode(value.replace(/\\D/g, '').slice(0, 6))} inputMode="numeric" autoComplete="one-time-code" placeholder="000000" /></Field>
             <Button type="button" block loading={authBusy} disabled={authBusy || authCode.length !== 6} onClick={() => void confirmAuthenticator()}>Verify and enable</Button>
