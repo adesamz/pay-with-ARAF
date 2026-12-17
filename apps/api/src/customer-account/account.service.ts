@@ -1019,18 +1019,26 @@ export class AccountService {
       return { accountId: account.id, email: account.email };
     });
 
-    const session = await this.createPortalAccountSession(result.accountId, 'DD_SSO', res);
+    const returnTo = typeof identity.return_to === 'string' && identity.return_to.startsWith('/') && !identity.return_to.startsWith('//')
+      ? identity.return_to
+      : '/account';
+    const authenticator = await this.prisma.customerPortalAuthenticator.findUnique({
+      where: { loginAccountId: result.accountId }, select: { verifiedAt: true },
+    });
 
     await this.audit.record({ ...req.actor, type: 'CUSTOMER', id: result.accountId, label: maskEmail(result.email) }, {
       action: 'customer.sso.dear_daily',
       resourceType: 'CUSTOMER_PORTAL_ACCOUNT',
       resourceId: result.accountId,
-      after: { provider, subject_hash: sha256Hex(subject) },
+      after: { provider, subject_hash: sha256Hex(subject), authenticator_required: !!authenticator?.verifiedAt },
     });
 
-    const returnTo = typeof identity.return_to === 'string' && identity.return_to.startsWith('/') && !identity.return_to.startsWith('//')
-      ? identity.return_to
-      : '/account';
+    if (authenticator?.verifiedAt) {
+      await this.createAuthenticatorChallenge(result.accountId, returnTo, res);
+      return { ok: true, mfa_required: true, return_to: '/account?mfa=required' };
+    }
+
+    const session = await this.createPortalAccountSession(result.accountId, 'DD_SSO', res);
     return { ok: true, csrf_token: session.csrf_token, return_to: returnTo };
   }
 }
