@@ -1,5 +1,4 @@
 import { createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
-import QRCode from 'qrcode';
 import { Inject, Injectable } from '@nestjs/common';
 import type { Response } from 'express';
 import { maskEmail, maskPhone, randomBase62, randomToken, sha256Hex } from '@araf/security';
@@ -334,8 +333,7 @@ export class AccountService {
     const issuer = 'Pay with ARAF';
     const label = encodeURIComponent(`${issuer}:${account.email}`);
     const uri = `otpauth://totp/${label}?secret=${secret}&issuer=${encodeURIComponent(issuer)}&algorithm=SHA1&digits=6&period=30`;
-    const qrCode = await QRCode.toDataURL(uri, { errorCorrectionLevel: 'M', margin: 2, width: 280 });
-    return { qr_code_data_url: qrCode, manual_entry_key: secret, issuer, account: account.email };
+    return { otpauth_uri: uri, manual_entry_key: secret, issuer, account: account.email };
   }
 
   async verifyAuthenticatorEnrollment(accountId: string, code: string, req: { actor: Actor }) {
