@@ -56,15 +56,12 @@ export async function GET(req: NextRequest) {
     return_to?: string;
     error?: { code?: string };
     csrf_token?: string;
+    mfa_required?: boolean;
   };
 
   if (!r.ok) {
     const err = data.error?.code;
     return failure(req, err === 'ACCOUNT_LINK_REQUIRED' || err === 'CONFLICT' ? 'link_required' : 'dd_auth_failed');
-  }
-
-  if (typeof data.csrf_token !== 'string' || data.csrf_token.length < 20 || data.csrf_token.length > 512) {
-    return failure(req, 'dd_auth_failed');
   }
 
   const returnTo =
@@ -73,8 +70,18 @@ export async function GET(req: NextRequest) {
       : '/account';
 
   const out = NextResponse.redirect(new URL(returnTo, req.url));
-  // This is an anti-CSRF value, not an authentication credential. It must be readable by the API client
-  // so it can send the matching x-csrf-token header for authenticated POST/PUT/PATCH/DELETE requests.
+  const headersWithGetSetCookie = r.headers as Headers & { getSetCookie?: () => string[] };
+  const setCookies = headersWithGetSetCookie.getSetCookie?.() ?? [];
+  for (const cookie of setCookies) out.headers.append('set-cookie', cookie);
+  out.cookies.delete(COOKIE);
+
+  // Enrolled customers complete their ARAF authenticator challenge before a portal session is issued.
+  if (data.mfa_required === true) return out;
+  if (typeof data.csrf_token !== 'string' || data.csrf_token.length < 20 || data.csrf_token.length > 512) {
+    return failure(req, 'dd_auth_failed');
+  }
+
+  // This anti-CSRF value is readable by the API client; it is not an authentication credential.
   out.cookies.set('araf_customer_csrf', data.csrf_token, {
     httpOnly: false,
     secure: process.env.NODE_ENV === 'production',
@@ -82,9 +89,5 @@ export async function GET(req: NextRequest) {
     path: '/',
     maxAge: 12 * 60 * 60,
   });
-  const headersWithGetSetCookie = r.headers as Headers & { getSetCookie?: () => string[] };
-  const setCookies = headersWithGetSetCookie.getSetCookie?.() ?? [];
-  for (const cookie of setCookies) out.headers.append('set-cookie', cookie);
-  out.cookies.delete(COOKIE);
   return out;
 }
