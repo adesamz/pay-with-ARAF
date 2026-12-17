@@ -183,11 +183,22 @@ function SignIn({ initialError }: { initialError: unknown }) {
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<unknown>(initialError);
 
+  useEffect(() => {
+    const code = new URLSearchParams(window.location.search).get('error');
+    if (code) {
+      const message = code === 'dd_sso_not_configured'
+        ? 'Dear & Daily sign-in is not configured for this environment.'
+        : code === 'link_required'
+          ? 'This email is already attached to an ARAF account. Account linking must be completed securely before sign-in.'
+          : 'Dear & Daily sign-in could not be completed. Please try again.';
+      setErr(new Error(message));
+    }
+  }, []);
+
   const continueWithDearDaily = () => {
     setBusy(true);
     setErr(null);
-    const returnTo = window.location.origin + '/account';
-    window.location.assign('/api/customer/auth/dear-daily/start?return_to=' + encodeURIComponent(returnTo));
+    window.location.assign('/api/customer/auth/dear-daily/start?return_to=%2Faccount');
   };
 
   return (
