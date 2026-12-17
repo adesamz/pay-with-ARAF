@@ -152,7 +152,7 @@ function Account() {
           {tab === 'financing' && <Financing api={api} />}
           {tab === 'purchases' && <Purchases api={api} />}
           {tab === 'documents' && <DocumentsTab api={api} />}
-          {tab === 'profile' && <ProfileTab profile={profile} />}
+          {tab === 'profile' && <ProfileTab profile={profile} api={api} />}
           {tab === 'support' && <Support />}
         </>
       )}
@@ -182,13 +182,17 @@ function Loading({ data, err, children }: { data: unknown; err: unknown; childre
 function SignIn({ initialError }: { initialError: unknown }) {
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<unknown>(initialError);
+  const [mfaRequired, setMfaRequired] = useState(false);
+  const [code, setCode] = useState('');
 
   useEffect(() => {
-    const code = new URLSearchParams(window.location.search).get('error');
-    if (code) {
-      const message = code === 'dd_sso_not_configured'
+    const params = new URLSearchParams(window.location.search);
+    setMfaRequired(params.get('mfa') === 'required');
+    const errorCode = params.get('error');
+    if (errorCode) {
+      const message = errorCode === 'dd_sso_not_configured'
         ? 'Dear & Daily sign-in is not configured for this environment.'
-        : code === 'link_required'
+        : errorCode === 'link_required'
           ? 'This email is already attached to an ARAF account. Account linking must be completed securely before sign-in.'
           : 'Dear & Daily sign-in could not be completed. Please try again.';
       setErr(new Error(message));
@@ -201,20 +205,55 @@ function SignIn({ initialError }: { initialError: unknown }) {
     window.location.assign('/api/customer/auth/dear-daily/start?return_to=%2Faccount');
   };
 
+  const verifyAuthenticator = async () => {
+    if (!/^\\d{6}$/.test(code)) { setErr(new Error('Enter the 6-digit code from your authenticator app.')); return; }
+    setBusy(true);
+    setErr(null);
+    try {
+      const response = await fetch('/api/customer/auth/dear-daily/mfa/verify', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ code }),
+        credentials: 'same-origin',
+        cache: 'no-store',
+      });
+      const data = await response.json() as { return_to?: string; error?: { message?: string } };
+      if (!response.ok) throw new Error(data.error?.message || 'The authenticator code is invalid or expired.');
+      window.location.assign(data.return_to || '/account');
+    } catch (error) {
+      setErr(error);
+      setBusy(false);
+    }
+  };
+
   return (
-    <Card title="Sign in with Dear &amp; Daily">
+    <Card title={mfaRequired ? 'Verify your authenticator' : 'Sign in with Dear &amp; Daily'}>
       <div className="space-y-4">
-        <p className="text-sm text-muted">
-          Use the same email address and password you already use on Dear &amp; Daily. We’ll verify your account there
-          and securely sign you in to Pay with ARAF.
-        </p>
-        {err ? <Alert tone="danger" title="Sign-in could not be completed">Please try again. If the problem continues, contact support.</Alert> : null}
-        <Button type="button" size="lg" block loading={busy} disabled={busy} onClick={continueWithDearDaily}>
-          Continue with Dear &amp; Daily
-        </Button>
-        <p className="text-center text-xs text-muted">
-          Your Dear &amp; Daily password is never shared with or stored by Pay with ARAF.
-        </p>
+        {mfaRequired ? (
+          <>
+            <p className="text-sm text-muted">Dear &amp; Daily has verified your account. Enter the current 6-digit code from Google Authenticator to finish signing in to Pay with ARAF.</p>
+            <Field label="Authenticator code">
+              <Input value={code} onChange={(value) => setCode(value.replace(/\\D/g, '').slice(0, 6))} inputMode="numeric" autoComplete="one-time-code" placeholder="000000" />
+            </Field>
+            <Button type="button" size="lg" block loading={busy} disabled={busy || code.length !== 6} onClick={() => void verifyAuthenticator()}>
+              Verify and continue
+            </Button>
+          </>
+        ) : (
+          <>
+            <p className="text-sm text-muted">
+              Use the same email address and password you already use on Dear &amp; Daily. We’ll verify your account there
+              and securely sign you in to Pay with ARAF.
+            </p>
+            <Button type="button" size="lg" block loading={busy} disabled={busy} onClick={continueWithDearDaily}>
+              Continue with Dear &amp; Daily
+            </Button>
+            <p className="text-center text-xs text-muted">
+              Your Dear &amp; Daily password is never shared with or stored by Pay with ARAF.
+            </p>
+          </>
+        )}
+        {err ? <Alert tone="danger" title="Sign-in could not be completed">{err instanceof Error ? err.message : 'Please try again. If the problem continues, contact support.'}</Alert> : null}
       </div>
     </Card>
   );
@@ -362,7 +401,40 @@ function DocumentsTab({ api }: { api: Api }) {
   );
 }
 
-function ProfileTab({ profile }: { profile: Profile }) {
+function ProfileTab({ profile, api }: { profile: Profile; api: ReturnType<typeof createApiClient> }) {
+  const [authenticatorEnabled, setAuthenticatorEnabled] = useState(false);
+  const [enrollment, setEnrollment] = useState<{ qr_code_data_url: string; manual_entry_key: string } | null>(null);
+  const [authCode, setAuthCode] = useState('');
+  const [authBusy, setAuthBusy] = useState(false);
+  const [authError, setAuthError] = useState('');
+
+  useEffect(() => {
+    void api.get<{ enabled: boolean }>('/api/customer/auth/authenticator/status')
+      .then((result) => setAuthenticatorEnabled(result.enabled))
+      .catch(() => setAuthenticatorEnabled(false));
+  }, [api]);
+
+  const startAuthenticator = async () => {
+    setAuthBusy(true); setAuthError('');
+    try {
+      const result = await api.post<{ qr_code_data_url: string; manual_entry_key: string }>('/api/customer/auth/authenticator/enroll', {});
+      setEnrollment(result);
+    } catch {
+      setAuthError('Authenticator setup could not start. Please try again.');
+    } finally { setAuthBusy(false); }
+  };
+
+  const confirmAuthenticator = async () => {
+    if (!/^\\d{6}$/.test(authCode)) { setAuthError('Enter the 6-digit code shown in Google Authenticator.'); return; }
+    setAuthBusy(true); setAuthError('');
+    try {
+      await api.post('/api/customer/auth/authenticator/verify', { code: authCode });
+      setAuthenticatorEnabled(true); setEnrollment(null); setAuthCode('');
+    } catch {
+      setAuthError('That code is invalid or expired. Check your phone and try again.');
+    } finally { setAuthBusy(false); }
+  };
+
   return (
     <div className="space-y-4">
       {DD_DEMO && <Alert tone="info" title="Live Dear & Daily profile">Your name, email and phone come from your signed-in Dear &amp; Daily customer profile. BVN and bank details are intentionally not shown in this demo.</Alert>}
@@ -374,13 +446,26 @@ function ProfileTab({ profile }: { profile: Profile }) {
           <dt className="text-muted">Email</dt><dd className="text-right text-fg">{profile.email ?? '—'}</dd>
           <dt className="text-muted">Member since</dt><dd className="text-right text-fg">{profile.registered_at ? formatDate(profile.registered_at) : '—'}</dd>
         </dl>
-        <p className="mt-3 text-xs text-muted">{DD_DEMO ? 'These contact details come from Dear & Daily and can only be changed there.' : 'Identity details come from your BVN record and can’t be edited here. To change your contact details, please contact support.'}</p>
+        <p className="mt-3 text-xs text-muted">{DD_DEMO ? 'These contact details come from Dear & Daily and can only be changed there.' : 'Identity details come from your verified profile. To change your contact details, please contact support.'}</p>
       </Card>
       <Card title="Alternative Bank accounts">
         {profile.altbank_accounts.length ? <ul className="space-y-1 text-sm text-muted">{profile.altbank_accounts.map((a) => <li key={a.account_number}>{a.account_name} · <span className="font-mono">{a.account_number}</span> · {a.product}</li>)}</ul> : <Empty>No verified Alternative Bank account linked yet. You’ll be guided to verify or open one when an application needs it.</Empty>}
       </Card>
-      <Card title="Security">
-        <p className="text-sm text-muted">Sign in with your existing Dear & Daily email address and password. Pay with ARAF verifies your identity through Dear & Daily and never stores your Dear & Daily password. BVN is used only for identity checks when you apply for financing.</p>
+      <Card title="Google Authenticator">
+        {authenticatorEnabled ? (
+          <div className="space-y-2"><Badge tone="success">Enabled</Badge><p className="text-sm text-muted">Your ARAF account is protected with an authenticator code. After Dear &amp; Daily sign-in, enter the current 6-digit code from your authenticator app.</p></div>
+        ) : enrollment ? (
+          <div className="space-y-3">
+            <p className="text-sm text-muted">Open Google Authenticator, tap the plus (+), choose “Scan a QR code”, and scan this code.</p>
+            <img src={enrollment.qr_code_data_url} alt="Pay with ARAF authenticator setup QR code" className="mx-auto h-56 w-56 rounded-md border border-border bg-white p-2" />
+            <div><p className="text-xs text-muted">Can't scan? Enter this setup key manually in Google Authenticator.</p><p className="mt-1 break-all rounded-md bg-surface-subtle p-2 font-mono text-sm">{enrollment.manual_entry_key}</p></div>
+            <Field label="6-digit verification code"><Input value={authCode} onChange={(value) => setAuthCode(value.replace(/\\D/g, '').slice(0, 6))} inputMode="numeric" autoComplete="one-time-code" placeholder="000000" /></Field>
+            <Button type="button" block loading={authBusy} disabled={authBusy || authCode.length !== 6} onClick={() => void confirmAuthenticator()}>Verify and enable</Button>
+          </div>
+        ) : (
+          <div className="space-y-3"><p className="text-sm text-muted">Add an extra sign-in check by scanning a QR code with Google Authenticator or another TOTP app. Your Dear &amp; Daily password remains your primary sign-in.</p><Button type="button" block loading={authBusy} disabled={authBusy} onClick={() => void startAuthenticator()}>Set up Google Authenticator</Button></div>
+        )}
+        {authError && <Alert tone="danger" title="Authenticator setup">{authError}</Alert>}
       </Card>
     </div>
   );
