@@ -470,9 +470,193 @@ model Customer {
   createdAt         DateTime  @default(now())
   updatedAt         DateTime  @updatedAt
   accounts          CustomerAccount[]
+  /// Persistent ARAF identity (spec: Customer Registration). Null only for legacy rows not yet reconciled.
+  customerCode      String?   @unique // ARAF-C-XXXXXXXX
+  accountStatus     String    @default("ACTIVE") // ACTIVE | SUSPENDED | CLOSED
+  registeredAt      DateTime?
+  middleName        String?
+  /// Identity-linked phone from the BVN record (AES-GCM, AAD customer-phone:<id>); used only in financing KYC.
+  phoneEncrypted    String?
+  authProfile       CustomerAuthProfile?
+  acquisition       CustomerAcquisition?
+  merchantLinks     CustomerMerchantRelationship[]
+  portalAccount     CustomerPortalAccount?
 
   @@unique([environment, bvnHash])
   @@map("customers")
+}
+
+/// Login identity for the customer portal. It is intentionally separate from Customer/KYC:
+/// customers may register or sign in before providing BVN during a financing application.
+model CustomerPortalAccount {
+  id                String    @id @default(uuid())
+  environment       Environment
+  email             String
+  emailNormalized   String
+  emailVerifiedAt   DateTime?
+  supabaseUserId    String
+  fullName          String
+  phoneEncrypted    String?
+  customerId        String?   @unique
+  customer          Customer? @relation(fields: [customerId], references: [id], onDelete: Restrict)
+  status            String    @default("ACTIVE") // ACTIVE | SUSPENDED | CLOSED
+  termsAcceptedAt   DateTime
+  termsVersion      String
+  privacyAcceptedAt DateTime
+  privacyVersion    String
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
+  sessions          CustomerPortalSession[]
+  checkoutLinks     CheckoutCustomerLink[]
+  externalIdentities CustomerExternalIdentity[]
+
+  @@unique([environment, emailNormalized])
+  @@unique([environment, supabaseUserId])
+  @@map("customer_portal_accounts")
+}
+
+/// External federated identity mapping (e.g. Dear & Daily). Immutable provider+subject is the ownership key.
+model CustomerExternalIdentity {
+  id              String                 @id @default(uuid())
+  provider        String
+  subject         String
+  customerId      String?
+  portalAccountId String?
+  email           String?
+  createdAt       DateTime               @default(now())
+  updatedAt       DateTime               @updatedAt
+  portalAccount   CustomerPortalAccount? @relation(fields: [portalAccountId], references: [id], onDelete: SetNull)
+  customer        Customer?              @relation(fields: [customerId], references: [id], onDelete: SetNull)
+
+  @@unique([provider, subject])
+  @@index([customerId])
+  @@index([portalAccountId])
+  @@map("customer_external_identities")
+}
+
+/// Legacy customer bookkeeping. Portal authentication is represented by CustomerPortalAccount.
+model CustomerAuthProfile {
+  id             String    @id @default(uuid())
+  customerId     String    @unique
+  customer       Customer  @relation(fields: [customerId], references: [id])
+  passwordHash   String?
+  failedAttempts Int       @default(0)
+  lockedUntil    DateTime?
+  lastLoginAt    DateTime?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  @@map("customer_auth_profiles")
+}
+
+/// Original acquisition source. Written once per customer and never overwritten by later merchants.
+model CustomerAcquisition {
+  id                      String   @id @default(uuid())
+  customerId              String   @unique
+  customer                Customer @relation(fields: [customerId], references: [id])
+  environment             Environment
+  partnerId               String
+  originCheckoutSessionId String
+  channel                 String   @default("MERCHANT_CHECKOUT")
+  firstApplicationId      String
+  firstBookedApplicationId String?
+  registeredAt            DateTime @default(now())
+
+  @@index([partnerId, environment, registeredAt])
+  @@map("customer_acquisitions")
+}
+
+/// Which merchants a customer has transacted with (drives merchant-level isolation and returning-customer metrics).
+model CustomerMerchantRelationship {
+  id                  String   @id @default(uuid())
+  customerId          String
+  customer            Customer @relation(fields: [customerId], references: [id])
+  partnerId           String
+  environment         Environment
+  firstApplicationId  String
+  firstSeenAt         DateTime @default(now())
+  lastSeenAt          DateTime @default(now())
+
+  @@unique([customerId, partnerId, environment])
+  @@index([partnerId, environment])
+  @@map("customer_merchant_relationships")
+}
+
+/// Browser session for the customer dashboard (separate from the checkout-bound CustomerSession).
+model CustomerPortalSession {
+  id             String    @id @default(uuid())
+  customerId     String?
+  loginAccountId String?
+  loginAccount   CustomerPortalAccount? @relation(fields: [loginAccountId], references: [id], onDelete: Restrict)
+  tokenHash      String    @unique
+  csrfTokenHash  String
+  authMethod     String // EMAIL_OTP | GOOGLE; old sessions may contain legacy auth methods
+  createdAt      DateTime  @default(now())
+  lastActivityAt DateTime  @default(now())
+  expiresAt      DateTime
+  revokedAt      DateTime?
+
+  @@index([customerId])
+  @@index([loginAccountId])
+  @@map("customer_portal_sessions")
+}
+
+/// Legacy challenge rows are retained for audit/history; customer sign-in no longer accepts BVN.
+model CustomerLoginChallenge {
+  id             String    @id @default(uuid())
+  environment    Environment
+  customerId     String?
+  identifierHash String
+  codeHash       String
+  attempts       Int       @default(0)
+  expiresAt      DateTime
+  consumedAt     DateTime?
+  createdAt      DateTime  @default(now())
+
+  @@index([identifierHash, createdAt])
+  @@map("customer_login_challenges")
+}
+
+/// Exact text of a document the customer can accept (registration terms, privacy notice, sign-off declaration...).
+model DocumentVersion {
+  id          String   @id @default(uuid())
+  docType     String // REGISTRATION_TERMS | PRIVACY_NOTICE | APPLICATION_DECLARATION
+  version     String
+  content     String
+  contentHash String
+  createdAt   DateTime @default(now())
+
+  @@unique([docType, version])
+  @@map("document_versions")
+}
+
+/// Immutable evidence of an electronic acceptance. A DB trigger forbids UPDATE and DELETE.
+model AcceptanceRecord {
+  id               String   @id @default(uuid())
+  reference        String   @unique
+  environment      Environment
+  customerId       String
+  applicationId    String?
+  checkoutSessionId String?
+  acceptanceType   String // REGISTRATION | APPLICATION_SIGNOFF
+  documentType     String
+  documentVersion  String
+  documentHash     String
+  /// Verbatim snapshot of what was accepted (terms text, or the application summary JSON).
+  snapshot         String
+  authMethod       String
+  otpReference     String?
+  sessionRef       String?
+  policyVersion    String?
+  status           String   @default("ACCEPTED")
+  ipAddress        String?
+  userAgent        String?
+  recordHash       String // sha256 over the canonical fields: tamper evidence
+  acceptedAt       DateTime @default(now())
+
+  @@index([customerId])
+  @@index([applicationId])
+  @@map("acceptance_records")
 }
 
 model CustomerAccount {
@@ -1709,4 +1893,21 @@ model MerchantInvoice {
 
   @@unique([partnerId, environment, period])
   @@map("merchant_invoices")
+}
+
+/// Ownership mapping: which ARAF portal account may act for a partner's customer reference in one environment.
+/// Written only inside the link transaction after the token, the account and the email-code challenge all pass.
+/// It never holds an email address, phone number or any customer detail.
+model CheckoutCustomerLink {
+  id                String                @id @default(uuid())
+  partnerId         String
+  environment       Environment
+  customerReference String
+  portalAccountId   String
+  portalAccount     CustomerPortalAccount @relation(fields: [portalAccountId], references: [id], onDelete: Restrict)
+  linkedAt          DateTime              @default(now())
+
+  @@unique([partnerId, environment, customerReference])
+  @@index([portalAccountId])
+  @@map("checkout_customer_links")
 }

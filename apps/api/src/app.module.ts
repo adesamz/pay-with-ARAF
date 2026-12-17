@@ -23,6 +23,8 @@ import { PartnerApiController } from './checkout/partner-api.controller';
 import { JourneyService } from './customer/journey.service';
 import { StatementsService } from './customer/statements.service';
 import { CustomerController } from './customer/customer.controller';
+import { AccountService } from './customer-account/account.service';
+import { CustomerAccountController } from './customer-account/account.controller';
 import { EligibilityService } from './credit/eligibility.service';
 import { ReviewsService } from './credit/reviews.service';
 import { ArafService } from './araf/araf.service';
@@ -56,6 +58,7 @@ const SERVICES = [
   CheckoutService,
   JourneyService,
   StatementsService,
+  AccountService,
   EligibilityService,
   ReviewsService,
   ArafService,
@@ -68,7 +71,7 @@ const SERVICES = [
 ];
 
 @Module({
-  controllers: [AuthController, PartnerApiController, CustomerController, AdminController, PartnerPortalController, SandboxController, CallbacksController, HealthController],
+  controllers: [AuthController, PartnerApiController, CustomerController, CustomerAccountController, AdminController, PartnerPortalController, SandboxController, CallbacksController, HealthController],
   providers: [
     { provide: CONFIG, useFactory: () => loadConfig() },
     ...SERVICES,
