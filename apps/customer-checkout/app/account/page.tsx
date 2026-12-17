@@ -6,7 +6,7 @@ import { Alert, ApiError, Badge, Button, Logo, Skeleton, ThemeToggle, createApiC
 /**
  * ARAF customer dashboard: the permanent, customer-facing home of every registered ARAF customer, whichever merchant
  * brought them here. It only ever shows what the API returns for the signed-in customer; it never computes or estimates
- * balances. Portal sign-in is Google or email OTP. BVN is requested only in the financing KYC journey.
+ * balances. Portal sign-in uses verified Dear & Daily SSO. BVN is requested only in the financing KYC journey.
  */
 
 type Tab = 'home' | 'applications' | 'financing' | 'purchases' | 'documents' | 'profile' | 'support';
@@ -118,7 +118,9 @@ function Account() {
 
   const signOut = async () => {
     try { await api.post('/api/customer/auth/logout', {}); } catch { /* session already gone */ }
-    csrf.current = null; setProfile(null); setState('signin');
+    csrf.current = null;
+    document.cookie = 'araf_customer_csrf=; Max-Age=0; Path=/; SameSite=Lax';
+    setProfile(null); setState('signin');
   };
 
   return (
@@ -367,7 +369,7 @@ function ProfileTab({ profile }: { profile: Profile }) {
         {profile.altbank_accounts.length ? <ul className="space-y-1 text-sm text-muted">{profile.altbank_accounts.map((a) => <li key={a.account_number}>{a.account_name} · <span className="font-mono">{a.account_number}</span> · {a.product}</li>)}</ul> : <Empty>No verified Alternative Bank account linked yet. You’ll be guided to verify or open one when an application needs it.</Empty>}
       </Card>
       <Card title="Security">
-        <p className="text-sm text-muted">Sign in with Google or a one-time code sent to your email. BVN is used only for identity checks when you apply for financing. Never share a sign-in code with anyone.</p>
+        <p className="text-sm text-muted">Sign in with your existing Dear & Daily email address and password. Pay with ARAF verifies your identity through Dear & Daily and never stores your Dear & Daily password. BVN is used only for identity checks when you apply for financing.</p>
       </Card>
     </div>
   );
