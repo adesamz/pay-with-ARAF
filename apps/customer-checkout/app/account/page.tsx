@@ -1,7 +1,7 @@
 'use client';
 
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { Alert, ApiError, Badge, Button, Logo, Skeleton, ThemeToggle, createApiClient, formatDate, formatDateTime, formatNaira } from '@araf/ui';
+import { Alert, ApiError, Badge, Button, Field, Input, Logo, Skeleton, ThemeToggle, createApiClient, formatDate, formatDateTime, formatNaira } from '@araf/ui';
 
 /**
  * ARAF customer dashboard: the permanent, customer-facing home of every registered ARAF customer, whichever merchant
