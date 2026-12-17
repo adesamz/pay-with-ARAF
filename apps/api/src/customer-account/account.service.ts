@@ -504,12 +504,25 @@ export class AccountService {
 
     const providers = Array.isArray(user.app_metadata?.providers) ? user.app_metadata.providers : [];
     const provider = user.app_metadata?.provider === 'google' || providers.includes('google') ? 'SUPABASE_GOOGLE' : 'SUPABASE_EMAIL_OTP';
+    const authenticator = await this.prisma.customerPortalAuthenticator.findUnique({
+      where: { loginAccountId: account.id }, select: { verifiedAt: true },
+    });
+    if (authenticator?.verifiedAt) {
+      await this.createAuthenticatorChallenge(account.id, '/account', res);
+      await this.audit.record({ ...req.actor, type: 'CUSTOMER', id: account.id, label: maskEmail(account.email) }, {
+        action: 'customer.login',
+        resourceType: 'CUSTOMER_PORTAL_ACCOUNT',
+        resourceId: account.id,
+        after: { method: provider, authenticator_required: true },
+      });
+      return { ok: true, mfa_required: true, return_to: '/account?mfa=required' };
+    }
     const session = await this.createPortalAccountSession(account.id, provider, res);
     await this.audit.record({ ...req.actor, type: 'CUSTOMER', id: account.id, label: maskEmail(account.email) }, {
       action: 'customer.login',
       resourceType: 'CUSTOMER_PORTAL_ACCOUNT',
       resourceId: account.id,
-      after: { method: provider },
+      after: { method: provider, authenticator_required: false },
     });
     return session;
   }
