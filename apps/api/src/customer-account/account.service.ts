@@ -1020,7 +1020,7 @@ export class AccountService {
       return { accountId: account.id, email: account.email };
     });
 
-    const returnTo = typeof identity.return_to === 'string' && identity.return_to.startsWith('/') && !identity.return_to.startsWith('//')
+    const returnTo = typeof identity.return_to === 'string' && identity.return_to.startsWith('/') && !identity.return_to.startsWith('//') && !identity.return_to.includes('\\')
       ? identity.return_to
       : '/account';
     const authenticator = await this.prisma.customerPortalAuthenticator.findUnique({
