@@ -4,7 +4,7 @@ import { z } from 'zod';
 import { AppError } from '../common/errors';
 import { Ctx, CustomerPortal, Public, type AuthedRequest } from '../auth/auth.guard';
 import { EligibilityService } from '../credit/eligibility.service';
-import { AccountService } from './account.service';
+import { AccountService, CUSTOMER_MFA_COOKIE } from './account.service';
 
 /**
  * The signed-in ARAF customer's own dashboard API. Authorisation always comes from the dashboard session
@@ -50,6 +50,36 @@ export class CustomerAccountController {
   @Public()
   authMethods() {
     return { google_enabled: this.accounts.googleOAuthEnabled(), email_otp_enabled: this.accounts.emailOtpEnabled() };
+  }
+
+  @Get('auth/authenticator/status')
+  @CustomerPortal()
+  authenticatorStatus(@Ctx() req: AuthedRequest) {
+    return this.accounts.authenticatorStatus(req.customerPortal!.loginAccountId);
+  }
+
+  @Post('auth/authenticator/enroll')
+  @HttpCode(200)
+  @CustomerPortal()
+  beginAuthenticatorEnrollment(@Ctx() req: AuthedRequest) {
+    return this.accounts.beginAuthenticatorEnrollment(req.customerPortal!.loginAccountId);
+  }
+
+  @Post('auth/authenticator/verify')
+  @HttpCode(200)
+  @CustomerPortal()
+  verifyAuthenticatorEnrollment(@Body() body: unknown, @Ctx() req: AuthedRequest) {
+    const input = z.object({ code: z.string().regex(/^\\d{6}$/) }).strict().parse(body);
+    return this.accounts.verifyAuthenticatorEnrollment(req.customerPortal!.loginAccountId, input.code, req);
+  }
+
+  @Post('auth/dear-daily/mfa/verify')
+  @HttpCode(200)
+  @Public()
+  verifyDearDailyAuthenticator(@Body() body: unknown, @Ctx() req: AuthedRequest, @Res({ passthrough: true }) res: Response) {
+    const input = z.object({ code: z.string().regex(/^\\d{6}$/) }).strict().parse(body);
+    const challengeToken = req.cookies?.[CUSTOMER_MFA_COOKIE] ?? '';
+    return this.accounts.verifyAuthenticatorLogin(input.code, challengeToken, res, req);
   }
 
   @Post('auth/logout')
