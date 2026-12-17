@@ -251,6 +251,9 @@ function SignIn({ initialError }: { initialError: unknown }) {
             <p className="text-center text-xs text-muted">
               Your Dear &amp; Daily password is never shared with or stored by Pay with ARAF.
             </p>
+            <p className="text-center text-sm text-muted">
+              New to Pay with ARAF? <a className="font-medium text-gold-strong underline" href="/account/register">Create a customer account</a>
+            </p>
           </>
         )}
         {err ? <Alert tone="danger" title="Sign-in could not be completed">{err instanceof Error ? err.message : 'Please try again. If the problem continues, contact support.'}</Alert> : null}
