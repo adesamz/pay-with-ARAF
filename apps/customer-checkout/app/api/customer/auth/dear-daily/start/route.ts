@@ -12,7 +12,7 @@ export async function GET(req: NextRequest) {
   }
 
   const returnTo = req.nextUrl.searchParams.get('return_to') ?? '/account';
-  const safeReturn = returnTo.startsWith('/') && !returnTo.startsWith('//') ? returnTo : '/account';
+  const safeReturn = returnTo.startsWith('/') && !returnTo.startsWith('//') && !returnTo.includes('\\') ? returnTo : '/account';
   const state = randomBytes(24).toString('base64url');
   const nonce = randomBytes(24).toString('base64url');
 
