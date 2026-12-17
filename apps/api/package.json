@@ -24,7 +24,8 @@
     "ioredis": "5.8.2",
     "reflect-metadata": "0.2.2",
     "rxjs": "7.8.2",
-    "zod": "4.6.7"
+    "zod": "4.6.7",
+    "qrcode": "1.5.4"
   },
   "devDependencies": {
     "@swc/core": "1.13.5",
@@ -36,6 +37,7 @@
     "supertest": "7.1.4",
     "typescript": "5.9.3",
     "unplugin-swc": "1.5.7",
-    "vitest": "3.2.4"
+    "vitest": "3.2.4",
+    "@types/qrcode": "1.5.6"
   }
 }
