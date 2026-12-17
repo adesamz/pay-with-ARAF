@@ -233,7 +233,7 @@ function SignIn({ initialError }: { initialError: unknown }) {
           <>
             <p className="text-sm text-muted">Dear &amp; Daily has verified your account. Enter the current 6-digit code from Google Authenticator to finish signing in to Pay with ARAF.</p>
             <Field label="Authenticator code">
-              <Input value={code} onChange={(value) => setCode(value.replace(/\\D/g, '').slice(0, 6))} inputMode="numeric" autoComplete="one-time-code" placeholder="000000" />
+              {({ id, describedBy, invalid }) => <Input id={id} value={code} onChange={(event) => setCode(event.target.value.replace(/\\D/g, '').slice(0, 6))} inputMode="numeric" autoComplete="one-time-code" placeholder="000000" aria-describedby={describedBy} aria-invalid={invalid} />}
             </Field>
             <Button type="button" size="lg" block loading={busy} disabled={busy || code.length !== 6} onClick={() => void verifyAuthenticator()}>
               Verify and continue
@@ -462,7 +462,7 @@ function ProfileTab({ profile, api }: { profile: Profile; api: ReturnType<typeof
             <p className="text-sm text-muted">Open Google Authenticator, tap the plus (+), choose “Scan a QR code”, and scan this code.</p>
             <TotpQr uri={enrollment.otpauth_uri} className="mx-auto" />
             <div><p className="text-xs text-muted">Can't scan? Enter this setup key manually in Google Authenticator.</p><p className="mt-1 break-all rounded-md bg-surface-subtle p-2 font-mono text-sm">{enrollment.manual_entry_key}</p></div>
-            <Field label="6-digit verification code"><Input value={authCode} onChange={(value) => setAuthCode(value.replace(/\\D/g, '').slice(0, 6))} inputMode="numeric" autoComplete="one-time-code" placeholder="000000" /></Field>
+            <Field label="6-digit verification code">{({ id, describedBy, invalid }) => <Input id={id} value={authCode} onChange={(event) => setAuthCode(event.target.value.replace(/\\D/g, '').slice(0, 6))} inputMode="numeric" autoComplete="one-time-code" placeholder="000000" aria-describedby={describedBy} aria-invalid={invalid} />}</Field>
             <Button type="button" block loading={authBusy} disabled={authBusy || authCode.length !== 6} onClick={() => void confirmAuthenticator()}>Verify and enable</Button>
           </div>
         ) : (
