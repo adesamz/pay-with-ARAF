@@ -20,6 +20,7 @@ import { NotificationsService } from './notifications/notifications.service';
 import { AppContextService } from './applications/app-context.service';
 import { CheckoutService } from './checkout/checkout.service';
 import { PartnerApiController } from './checkout/partner-api.controller';
+import { DdHandoffController } from './checkout/dd-handoff.controller';
 import { JourneyService } from './customer/journey.service';
 import { StatementsService } from './customer/statements.service';
 import { CustomerController } from './customer/customer.controller';
@@ -71,7 +72,7 @@ const SERVICES = [
 ];
 
 @Module({
-  controllers: [AuthController, PartnerApiController, CustomerController, CustomerAccountController, AdminController, PartnerPortalController, SandboxController, CallbacksController, HealthController],
+  controllers: [AuthController, PartnerApiController, DdHandoffController, CustomerController, CustomerAccountController, AdminController, PartnerPortalController, SandboxController, CallbacksController, HealthController],
   providers: [
     { provide: CONFIG, useFactory: () => loadConfig() },
     ...SERVICES,
