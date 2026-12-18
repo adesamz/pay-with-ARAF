@@ -385,17 +385,14 @@ function CheckoutOnlyScreen({ summary }: { summary: Summary }) {
           <div className="mt-5 rounded-md border border-gold-strong/30 bg-gold-soft/30 p-4 text-sm text-fg">
             Checkout status: <strong>Pending</strong> · Financing status: <strong>Not started</strong>
           </div>
-          <div className="mt-6 divide-y divide-border">
-            {summary.items.map((item, index) => (
-              <div key={`${item.name}-${index}`} className="flex items-start justify-between gap-4 py-3 text-sm">
-                <span className="min-w-0"><span className="block font-medium text-fg">{item.name}</span><span className="text-muted">Qty {item.quantity}</span></span>
-                <span className="shrink-0 tabular-nums text-fg">{formatNaira(item.line_amount)}</span>
-              </div>
-            ))}
+          <div className="mt-6 rounded-md border border-border bg-surface-2 p-4 text-sm">
+            <dl className="space-y-3">
+              <div className="flex justify-between gap-4"><dt className="text-muted">Merchant</dt><dd className="font-medium text-fg">Dear &amp; Daily</dd></div>
+              <div className="flex justify-between gap-4"><dt className="text-muted">Order reference</dt><dd className="font-mono text-fg">{summary.merchant_order_reference}</dd></div>
+              <div className="flex justify-between gap-4"><dt className="text-muted">Currency</dt><dd className="font-medium text-fg">NGN</dd></div>
+              <div className="flex justify-between gap-4 border-t border-border pt-3 text-base font-semibold"><dt className="text-fg">Amount to pay</dt><dd className="tabular-nums text-fg">{formatNaira(summary.amount)}</dd></div>
+            </dl>
           </div>
-          <dl className="mt-4 flex justify-between border-t border-border pt-4 text-lg font-semibold text-fg">
-            <dt>Total · NGN</dt><dd className="tabular-nums">{formatNaira(summary.amount)}</dd>
-          </dl>
           <p className="mt-3 text-xs text-muted">No deposit or upfront payment is being requested. Your Dear & Daily order remains unpaid until the approved financing and settlement flow is connected.</p>
           <div className="mt-6 flex flex-wrap gap-3">
             {(returnUrl || cancelUrl) && <a className="inline-flex min-h-11 items-center justify-center rounded-md bg-gold px-5 font-semibold text-fg" href={returnUrl ?? cancelUrl!}>Return to Dear & Daily</a>}
