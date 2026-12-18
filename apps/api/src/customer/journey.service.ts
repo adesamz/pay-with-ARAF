@@ -6,6 +6,7 @@ import { classifyScore, customerCreditMessage, isAgeEligible, isValidBvnFormat, 
 import { ALTBANK_BANK_CODE, ProviderError, APP_IDENTITY } from '@araf/integrations';
 import { ownershipConfidence } from './ownership';
 import { generateNumericOtp, hashOtp, maskAccountNumber, maskEmail, maskPhone, randomToken, safeEqual, sha256Hex, signStateToken, verifyOtp, verifyStateToken, hmacSha256Hex } from '@araf/security';
+import { createHash, createPublicKey, verify as verifySignature } from 'node:crypto';
 import type { FinancingApplication } from '@araf/database';
 import { CONFIG, type AppConfig } from '../config';
 import { AppError, fail } from '../common/errors';
@@ -142,6 +143,49 @@ export class JourneyService {
   async prefillFor(sessionId: string): Promise<MerchantPrefill> {
     const s = await this.prisma.checkoutSession.findUnique({ where: { id: sessionId }, select: { customerPrefillEncrypted: true } });
     return s?.customerPrefillEncrypted ? this.crypto.decryptJson<MerchantPrefill>(s.customerPrefillEncrypted, `prefill:${sessionId}`) : {};
+  }
+
+  private async verifyDdPurchaseHandoff(orderReference: string, amountKobo: number): Promise<void> {
+    const base = process.env.DD_APP_URL || process.env.NEXT_PUBLIC_DD_APP_URL;
+    const secret = process.env.DD_ARAF_HANDOFF_SECRET;
+    const pub = process.env.DD_ARAF_HANDOFF_PUBLIC_KEY;
+    if (!base || !secret || !pub) return; // not configured
+    const res = await fetch(base.replace(/\/$/,'') + '/api/araf/purchase/token?order_reference=' + encodeURIComponent(orderReference), {
+      headers: { 'x-araf-handoff-secret': secret },
+      
+    });
+    if (res.status === 404) return; // legacy/non-DD session
+    if (!res.ok) throw new AppError('INVALID_STATE', undefined, 'Unable to verify Dear & Daily purchase handoff');
+    const data = await res.json().catch(() => null) as { token?: string } | null;
+    const token = data?.token;
+    if (!token) throw new AppError('INVALID_STATE', undefined, 'Missing Dear & Daily purchase handoff token');
+    const [h, p, sig] = token.split('.');
+    if (!h || !p || !sig) throw new AppError('INVALID_STATE', undefined, 'Invalid Dear & Daily purchase handoff token');
+    const header = JSON.parse(Buffer.from(h, 'base64url').toString('utf8')) as { alg?: string; typ?: string };
+    if (header.alg !== 'EdDSA' || header.typ !== 'DD-ARAF-PURCHASE') throw new AppError('INVALID_STATE', undefined, 'Invalid Dear & Daily purchase handoff token');
+    const key = createPublicKey({ key: Buffer.from(pub, 'base64'), format: 'der', type: 'spki' });
+    const ok = verifySignature(null, Buffer.from(h + '.' + p), key, Buffer.from(sig, 'base64url'));
+    if (!ok) throw new AppError('INVALID_STATE', undefined, 'Invalid Dear & Daily purchase handoff signature');
+    const claims = JSON.parse(Buffer.from(p, 'base64url').toString('utf8')) as { order_reference: string; amount_kobo: number; currency: string; exp: number; iat: number; iss: string; aud: string; merchant_id: string; transaction_id: string };
+    const now = Math.floor(Date.now() / 1000);
+    if (claims.exp < now) throw new AppError('INVALID_STATE', undefined, 'Dear & Daily purchase handoff expired');
+    if (claims.currency !== 'NGN' || claims.order_reference !== orderReference || claims.amount_kobo !== amountKobo) {
+      throw new AppError('INVALID_STATE', undefined, 'Dear & Daily purchase handoff mismatch');
+    }
+    const iss = process.env.DD_ARAF_HANDOFF_ISSUER ?? 'dear-daily';
+    const aud = process.env.DD_ARAF_HANDOFF_AUDIENCE ?? 'pay-with-araf';
+    if (claims.iss !== iss || claims.aud !== aud) throw new AppError('INVALID_STATE', undefined, 'Dear & Daily purchase handoff mismatch');
+    // Record in ARAF DB for replay/audit (best effort; atomic endpoint is also available).
+    const tokenHash = createHash('sha256').update(token).digest('hex');
+    try {
+      await this.prisma.$executeRaw`
+        INSERT INTO "dd_purchase_handoff_tokens" ("id","transactionId","orderReference","merchantId","amountKobo","currency","tokenHash","expiresAt","createdAt")
+        VALUES (${'ddht_' + tokenHash.slice(0, 24)}, ${claims.transaction_id}, ${claims.order_reference}, ${claims.merchant_id}, ${claims.amount_kobo}, ${claims.currency}, ${tokenHash}, ${new Date(claims.exp * 1000)}, ${new Date()})
+        ON CONFLICT ("tokenHash") DO NOTHING
+      `;
+    } catch {
+      // table may not exist yet in demo; signature/claim verification above already enforced
+    }
   }
 
   async summary(sessionId: string, req?: AuthedRequest) {
