@@ -460,6 +460,16 @@ export class EligibilityService {
         if (ddHandoff.claims.order_reference !== order.merchantOrderReference || ddHandoff.claims.amount_kobo !== Number(order.amountKobo) || ddHandoff.claims.currency !== 'NGN') {
           throw new AppError('INVALID_STATE', undefined, 'DD handoff claim mismatch');
         }
+        if (!ddHandoff.claims.customer_ref) throw new AppError('INVALID_STATE', undefined, 'DD handoff customer reference missing');
+        if (!session.customerReference) throw new AppError('FORBIDDEN', undefined, 'DD handoff customer binding missing');
+        if (session.customerReference !== ddHandoff.claims.customer_ref) {
+          throw new AppError('FORBIDDEN', undefined, 'DD handoff customer mismatch');
+        }
+        // Verify authenticated ARAF customer is bound to the same DD identity.
+        if (!app.customerId) throw new AppError('FORBIDDEN', undefined, 'Authenticated customer required');
+        const identityRows = await tx.$queryRaw<Array<{ subject: string }>>`SELECT "subject" FROM "customer_external_identities" WHERE "customerId" = ${app.customerId} AND "provider" = 'dear-daily' LIMIT 5`;
+        const matched = identityRows.some((r) => createHash('sha256').update('dd-customer:' + r.subject).digest('hex') === ddHandoff.claims.customer_ref);
+        if (!matched) throw new AppError('FORBIDDEN', undefined, 'DD customer identity mismatch');
         const now = new Date();
         await tx.$executeRaw`INSERT INTO "dd_purchase_handoff_tokens" ("id","transactionId","orderReference","merchantId","amountKobo","currency","tokenHash","expiresAt","consumedAt","createdAt") VALUES (${'ddht_' + ddHandoff.tokenHash.slice(0, 24)}, ${ddHandoff.claims.transaction_id}, ${ddHandoff.claims.order_reference}, ${ddHandoff.claims.merchant_id}, ${ddHandoff.claims.amount_kobo}, ${ddHandoff.claims.currency}, ${ddHandoff.tokenHash}, ${new Date(ddHandoff.claims.exp * 1000)}, ${now}, ${now}) ON CONFLICT ("tokenHash") DO NOTHING`;
         const rows = await tx.$queryRaw<Array<{ consumedAt: Date | null }>>`SELECT "consumedAt" FROM "dd_purchase_handoff_tokens" WHERE "tokenHash" = ${ddHandoff.tokenHash} LIMIT 1`;
