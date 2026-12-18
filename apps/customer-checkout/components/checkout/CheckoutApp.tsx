@@ -13,6 +13,7 @@ import { ErrorNotice, MerchantLink, SecurityNote } from './ui';
 import { CancelApplication } from './steps/Cancel';
 import { initEmbed, isEmbedded, post } from '@/lib/embed';
 import { ApprovalTracker } from './ApprovalTracker';
+import { TermsConsent } from '../TermsConsent';
 
 export type ReturnAction =
   | { kind: 'account-opening'; state: string | null }
@@ -406,6 +407,20 @@ export function CheckoutApp({ sessionId, returnAction }: { sessionId: string; re
 function CheckoutOnlyScreen({ summary }: { summary: Summary }) {
   const returnUrl = safeHref(summary.return_url);
   const cancelUrl = safeHref(summary.cancel_url);
+  // First visit: the customer reads and agrees to the Pay with ARAF terms before anything else.
+  const [termsDone, setTermsDone] = useState(!summary.portal_terms?.required);
+  if (!termsDone && summary.portal_terms) {
+    return (
+      <div className="min-h-screen bg-bg">
+        <header className="border-b border-border bg-surface">
+          <div className="mx-auto flex h-16 max-w-5xl items-center px-4 sm:px-6"><Logo /></div>
+        </header>
+        <main id="main" className="mx-auto max-w-3xl space-y-5 px-4 py-8 sm:px-6">
+          <TermsConsent terms={summary.portal_terms} onAccepted={() => setTermsDone(true)} />
+        </main>
+      </div>
+    );
+  }
   return (
     <div className="min-h-screen bg-bg">
       <header className="border-b border-border bg-surface">

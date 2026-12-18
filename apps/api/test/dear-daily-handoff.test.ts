@@ -64,7 +64,7 @@ describe('Dear & Daily sign-in into the customer\'s own checkout', () => {
       .post('/api/customer/auth/dear-daily/exchange')
       .send({ code, state: 'state-0123456789abcdef', nonce: 'nonce-0123456789abcdef', redirect_uri: CALLBACK, client_id: CLIENT_ID });
     expect(res.status, JSON.stringify(res.body)).toBe(200);
-    return agent;
+    return Object.assign(agent, { csrf: res.body.csrf_token as string });
   }
 
   beforeAll(async () => {
@@ -107,6 +107,28 @@ describe('Dear & Daily sign-in into the customer\'s own checkout', () => {
     expect(mine.body.items).toHaveLength(1);
     expect(mine.body.items[0].name).toBe('Sandbox Smartphone X');
     expect(mine.body).toHaveProperty('tracker_stage');
+
+    // First visit: the Pay with ARAF terms are shown and NOT yet accepted (Dear & Daily sign-in accepts nothing).
+    expect(mine.body.portal_terms.required).toBe(true);
+    expect(mine.body.portal_terms.terms.text).toMatch(/Pay with ARAF/);
+    const account = () => h.prisma.customerPortalAccount.findFirstOrThrow({ where: { email: mrA.email } });
+    expect((await account()).termsAcceptedAt).toBeNull();
+    const accept = (body: object, csrf?: string) => {
+      const r = a.post('/api/customer/terms/accept');
+      return (csrf ? r.set('x-csrf-token', csrf) : r).send(body);
+    };
+    const current = { accept: true, terms_version: mine.body.portal_terms.terms.version, privacy_version: mine.body.portal_terms.privacy.version };
+    expect((await accept(current)).body.error.code).toBe('CSRF_FAILED');
+    expect((await accept({ ...current, terms_version: '2026-12.1' }, a.csrf)).status).toBe(409);
+    expect((await account()).termsAcceptedAt).toBeNull();
+    const ok = await accept(current, a.csrf);
+    expect(ok.status, JSON.stringify(ok.body)).toBe(200);
+    const accepted = await account();
+    expect(accepted.termsAcceptedAt).not.toBeNull();
+    expect(accepted.termsVersion).toBe(current.terms_version);
+    expect(accepted.privacyVersion).toBe(current.privacy_version);
+    expect(await h.prisma.documentVersion.count({ where: { docType: { in: ['REGISTRATION_TERMS', 'PRIVACY_NOTICE'] }, version: current.terms_version } })).toBe(2);
+    expect((await a.get(path)).body.portal_terms.required).toBe(false);
 
     // Mr B, signed in as himself, is refused and learns nothing about the order.
     const b = await signedInAs(mrB);

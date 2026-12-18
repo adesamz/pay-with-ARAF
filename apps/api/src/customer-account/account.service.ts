@@ -15,26 +15,8 @@ import { customerStatus, n } from '../applications/presenters';
 export const CUSTOMER_PORTAL_COOKIE = 'araf_customer_session';
 export const PORTAL_IDLE_MS = 15 * 60_000;
 export const PORTAL_ABSOLUTE_MS = 12 * 3600_000;
-/**
- * Document texts that customers accept. Versioned and stored immutably in `document_versions` the first time they are
- * used, so an acceptance can always be tied to the exact words shown. The wording is PROPOSED and must be approved by
- * Legal and Compliance before production (see PRODUCTION_READINESS.md); changing text requires a new version string.
- */
-export const DOCUMENTS = {
-  REGISTRATION_TERMS: {
-    version: '2026-12.1',
-    text: 'By creating an ARAF account, I agree to the applicable ARAF Terms and Conditions and acknowledge the Privacy Notice.',
-  },
-  PRIVACY_NOTICE: {
-    version: '2026-12.1',
-    text: 'The Alternative Bank will process my personal information to operate my ARAF account and to assess and administer financing requests, as described in the Privacy Notice.',
-  },
-  APPLICATION_DECLARATION: {
-    version: '2026-12.1',
-    text: 'I confirm that the information provided is accurate and that I wish to submit this financing application to The Alternative Bank through ARAF. I understand that the financing request remains subject to the Bank’s approval and applicable contractual requirements.',
-  },
-} as const;
-export type DocumentType = keyof typeof DOCUMENTS;
+export { DOCUMENTS, type DocumentType } from './documents';
+import { DOCUMENTS, portalTermsStatus, type DocumentType } from './documents';
 
 const APPROVED_STATES = ['FINANCING_APPROVED', 'DOCUMENTATION_PENDING', 'MANDATE_PENDING', 'BOOKING_PENDING', 'FINANCING_BOOKED', 'VENDOR_PAYMENT_PENDING', 'VENDOR_PAYMENT_CONFIRMED', 'RELEASE_AUTHORIZED', 'GOODS_DISPATCHED', 'GOODS_DELIVERED', 'COMPLETED'] as const;
 const BOOKED_STATES = ['FINANCING_BOOKED', 'VENDOR_PAYMENT_PENDING', 'VENDOR_PAYMENT_CONFIRMED', 'RELEASE_AUTHORIZED', 'GOODS_DISPATCHED', 'GOODS_DELIVERED', 'COMPLETED'] as const;
@@ -349,6 +331,38 @@ export class AccountService {
       profile_checklist: checklist,
       profile_completion_percent: Math.round((checklist.filter((i) => i.complete).length / checklist.length) * 100),
     };
+  }
+
+  /** The current Terms and Privacy Notice, and whether this account still has to accept them. */
+  async portalTerms(loginAccountId: string) {
+    const account = await this.prisma.customerPortalAccount.findUniqueOrThrow({ where: { id: loginAccountId } });
+    return portalTermsStatus(account);
+  }
+
+  /**
+   * Record that the customer agreed to the exact versions they were shown. A version that is no longer current is
+   * refused, so an acceptance is always tied to the words on screen; the texts are stored immutably.
+   */
+  async acceptPortalTerms(loginAccountId: string, input: { termsVersion: string; privacyVersion: string }, actor: Actor) {
+    if (input.termsVersion !== DOCUMENTS.REGISTRATION_TERMS.version || input.privacyVersion !== DOCUMENTS.PRIVACY_NOTICE.version) {
+      throw new AppError('TERMS_CHANGED');
+    }
+    const now = new Date();
+    await this.prisma.$transaction(async (tx) => {
+      const terms = await this.documentVersion(tx, 'REGISTRATION_TERMS');
+      const privacy = await this.documentVersion(tx, 'PRIVACY_NOTICE');
+      await tx.customerPortalAccount.update({
+        where: { id: loginAccountId },
+        data: { termsAcceptedAt: now, termsVersion: terms.version, privacyAcceptedAt: now, privacyVersion: privacy.version },
+      });
+      await this.audit.record({ ...actor, type: 'CUSTOMER', id: loginAccountId }, {
+        action: 'customer.portal_terms_accepted',
+        resourceType: 'CUSTOMER_PORTAL_ACCOUNT',
+        resourceId: loginAccountId,
+        after: { terms_version: terms.version, terms_hash: terms.contentHash, privacy_version: privacy.version, privacy_hash: privacy.contentHash },
+      }, tx);
+    });
+    return { accepted: true as const, terms_version: DOCUMENTS.REGISTRATION_TERMS.version, privacy_version: DOCUMENTS.PRIVACY_NOTICE.version };
   }
 
   async portalProfile(loginAccountId: string | null, customerId: string | null) {
@@ -737,10 +751,12 @@ export class AccountService {
           supabaseUserId: syntheticSupabaseUserId,
           fullName,
           status: 'ACTIVE',
-          termsAcceptedAt: now,
-          termsVersion: DOCUMENTS.REGISTRATION_TERMS.version,
-          privacyAcceptedAt: now,
-          privacyVersion: DOCUMENTS.PRIVACY_NOTICE.version,
+          // Terms and Privacy Notice are NOT accepted here: the customer has not seen them yet. Pay with ARAF shows
+          // them on the first visit and records the acceptance only when the customer agrees (acceptPortalTerms).
+          termsAcceptedAt: null,
+          termsVersion: null,
+          privacyAcceptedAt: null,
+          privacyVersion: null,
         },
       });
       const mapId = randomUUID();

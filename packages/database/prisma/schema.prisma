@@ -501,10 +501,10 @@ model CustomerPortalAccount {
   customerId        String?   @unique
   customer          Customer? @relation(fields: [customerId], references: [id], onDelete: Restrict)
   status            String    @default("ACTIVE") // ACTIVE | SUSPENDED | CLOSED
-  termsAcceptedAt   DateTime
-  termsVersion      String
-  privacyAcceptedAt DateTime
-  privacyVersion    String
+  termsAcceptedAt   DateTime?
+  termsVersion      String?
+  privacyAcceptedAt DateTime?
+  privacyVersion    String?
   createdAt         DateTime  @default(now())
   updatedAt         DateTime  @updatedAt
   sessions          CustomerPortalSession[]

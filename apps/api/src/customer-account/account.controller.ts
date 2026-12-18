@@ -32,6 +32,22 @@ export class CustomerAccountController {
     return { ok: true };
   }
 
+  // ---- Terms: shown on the first visit, accepted only by the customer ------------------------------------------
+
+  @Get('terms')
+  @CustomerPortal()
+  terms(@Ctx() req: AuthedRequest) {
+    return this.accounts.portalTerms(req.customerPortal!.loginAccountId);
+  }
+
+  @Post('terms/accept')
+  @HttpCode(200)
+  @CustomerPortal()
+  acceptTerms(@Body() body: unknown, @Ctx() req: AuthedRequest) {
+    const input = z.object({ accept: z.literal(true), terms_version: z.string().min(1).max(40), privacy_version: z.string().min(1).max(40) }).strict().parse(body);
+    return this.accounts.acceptPortalTerms(req.customerPortal!.loginAccountId, { termsVersion: input.terms_version, privacyVersion: input.privacy_version }, req.actor);
+  }
+
   // ---- Dashboard ----------------------------------------------------------------------------------------------
 
   @Get('profile')

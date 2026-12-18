@@ -20,6 +20,7 @@ import { WebhooksService } from '../webhooks/webhooks.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { ArafReportingService } from '../araf/araf-reporting.service';
 import { CUSTOMER_COOKIE, CUSTOMER_PORTAL_COOKIE, type AuthedRequest } from '../auth/auth.guard';
+import { portalTermsStatus } from '../customer-account/documents';
 import { DD_PROVIDER, ddCustomerReference, decideLinkConsumption, decideOpen, linkTokenHash as hashLinkToken, summaryVisibility } from '@araf/security';
 
 export const CONSENTS = {
@@ -197,7 +198,7 @@ export class JourneyService {
   async summary(sessionId: string, req?: AuthedRequest) {
     const { session, app } = await this.appBySession(sessionId);
     // DD-originated purchases require authenticated portal identity bound to the same DD customer.
-    await this.assertDdPortalIdentity(session as any, req, null);
+    const portal = await this.assertDdPortalIdentity(session as any, req, null);
     // A linked checkout reveals nothing (not even the order reference) to a visitor without its browser session.
     const cookieMatches = await this.cookieMatches(app.id, req);
     if (summaryVisibility({ linked: !!(session.customerReference && session.linkTokenHash), cookieMatchesSession: cookieMatches }) === 'generic') {
@@ -243,6 +244,8 @@ export class JourneyService {
       financing_enabled: this.config.CUSTOMER_FINANCING_ENABLED,
       // Five-stage approval tracker shown to the customer (Submitted, Yet to be approved, Approved, Rejected, Failed).
       tracker_stage: deriveTrackerStage(app.status as ApplicationState, this.config.CUSTOMER_FINANCING_ENABLED),
+      // Dear & Daily checkouts: the Pay with ARAF Terms and Privacy Notice the customer must accept on the first visit.
+      portal_terms: portal ? portal.terms : null,
     };
   }
 
@@ -343,19 +346,22 @@ export class JourneyService {
    * The Pay with ARAF account signed in on this browser and the Dear & Daily identities linked to it. Dear & Daily
    * sign-in links the identity to the portal account directly, so no BVN-verified customer record is needed.
    */
-  private async resolvePortalIdentity(req?: AuthedRequest): Promise<{ portalAccountId: string; customerId: string | null; ddCustomerRefs: string[] } | null> {
+  private async resolvePortalIdentity(req?: AuthedRequest): Promise<{ portalAccountId: string; customerId: string | null; ddCustomerRefs: string[]; terms: ReturnType<typeof portalTermsStatus> } | null> {
     const token = req?.cookies?.[CUSTOMER_PORTAL_COOKIE];
     if (typeof token !== 'string' || !token) return null;
     const session = await this.prisma.customerPortalSession.findUnique({ where: { tokenHash: this.crypto.tokenHash(token) } });
     if (!session || session.revokedAt || session.expiresAt.getTime() < Date.now() || !session.loginAccountId) return null;
-    const account = await this.prisma.customerPortalAccount.findUnique({ where: { id: session.loginAccountId }, select: { id: true, customerId: true, status: true } });
+    const account = await this.prisma.customerPortalAccount.findUnique({
+      where: { id: session.loginAccountId },
+      select: { id: true, customerId: true, status: true, termsAcceptedAt: true, termsVersion: true, privacyAcceptedAt: true, privacyVersion: true },
+    });
     if (!account || account.status !== 'ACTIVE') return null;
     const identities = await this.prisma.customerExternalIdentity.findMany({
       where: { provider: DD_PROVIDER, OR: [{ portalAccountId: account.id }, ...(account.customerId ? [{ customerId: account.customerId }] : [])] },
       select: { subject: true },
       take: 10,
     });
-    return { portalAccountId: account.id, customerId: account.customerId ?? null, ddCustomerRefs: identities.map((i) => ddCustomerReference(i.subject)) };
+    return { portalAccountId: account.id, customerId: account.customerId ?? null, ddCustomerRefs: identities.map((i) => ddCustomerReference(i.subject)), terms: portalTermsStatus(account) };
   }
 
   /**

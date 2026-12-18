@@ -12,6 +12,13 @@ export interface CustomerStatus {
 /** Approval tracker stages, in display order: Submitted, Yet to be approved, Approved, Rejected, Failed. */
 export type TrackerStage = 'SUBMITTED' | 'PENDING_APPROVAL' | 'APPROVED' | 'REJECTED' | 'FAILED';
 
+/** Pay with ARAF Terms and Privacy Notice in force, and whether the signed-in customer still has to accept them. */
+export interface PortalTerms {
+  required: boolean;
+  terms: { version: string; text: string };
+  privacy: { version: string; text: string };
+}
+
 export interface Summary {
   session_id: string;
   application_reference: string;
@@ -34,6 +41,8 @@ export interface Summary {
   financing_enabled: boolean;
   /** Five-stage approval tracker; null while there is nothing to track yet. */
   tracker_stage: TrackerStage | null;
+  /** Dear & Daily checkouts: the terms the customer must accept on the first visit (null otherwise). */
+  portal_terms?: PortalTerms | null;
 }
 
 export interface Offer {

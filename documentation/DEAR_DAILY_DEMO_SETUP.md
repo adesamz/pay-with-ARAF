@@ -8,8 +8,14 @@ The demo journey (sandbox only; no BVN, no credit check, no ARAF):
 3. The checkout page sees the browser is not yet signed in to Pay with ARAF and goes straight through Dear & Daily
    sign-in (`/api/customer/auth/dear-daily/start` → Dear & Daily `/api/araf/handoff/start` → back to the
    checkout). The customer is already signed in at Dear & Daily, so no sign-in or sign-up screen appears.
-4. The customer sees their own cart and the tracker at **Submitted**. Anyone signed in as a different Dear & Daily
+4. On the first visit only, the customer reads the Pay with ARAF Terms and Privacy Notice and agrees (tick box,
+   "Agree and continue"). Nothing is recorded as accepted until they do; the exact versions shown are recorded.
+5. The customer sees their own cart and the tracker at **Submitted**. Anyone signed in as a different Dear & Daily
    customer is refused (`CHECKOUT_OTHER_ACCOUNT`); a guest cannot choose Pay with ARAF at all.
+
+The terms wording in `apps/api/src/customer-account/documents.ts` is PROPOSED: Legal and Compliance must supply and
+approve the full Terms and Privacy Notice before real customers use it. Changing the text needs a new version string,
+and customers are then asked again.
 
 Branches: Pay with ARAF `feature/customer-portal-integration`, Dear & Daily `feat/araf-single-portal-redirect`.
 
@@ -40,7 +46,8 @@ Leave `DD_ARAF_HANDOFF_ISSUER` and `DD_ARAF_HANDOFF_AUDIENCE` unset (defaults `d
 
 ## Once
 
-1. **Databases.** Pay with ARAF: `cd packages/database && npx prisma migrate deploy`. Dear & Daily: apply
+1. **Databases.** Pay with ARAF: `cd packages/database && npx prisma migrate deploy` (this also clears the terms
+   acceptance that earlier Dear & Daily sign-ins recorded without showing the terms, so those customers are asked). Dear & Daily: apply
    `supabase/migrations/20261217000200_araf_handoff_codes.sql` and
    `20261218120000_araf_purchase_handoff_tokens.sql` to its Supabase project.
 2. **Partner.** In the Pay with ARAF admin portal (sandbox), onboard Dear & Daily as a partner; in its partner
@@ -58,9 +65,6 @@ Automated: `apps/api/test/dear-daily-handoff.test.ts` (Pay with ARAF) and
 
 ## Known gaps (demo)
 
-* New Pay with ARAF accounts created through Dear & Daily sign-in are recorded as having accepted the Pay with ARAF
-  terms and privacy notice, which the customer has not seen. Fix before any real customer uses it (make those
-  fields optional and ask on first visit).
 * `customer_external_identities.customerId` has no foreign key in the database although the schema declares the
   relation; add it with a small migration.
 * The `dd-demo` route still reads Dear & Daily's database with its admin key when `NEXT_PUBLIC_DD_DEMO_MODE=true`;

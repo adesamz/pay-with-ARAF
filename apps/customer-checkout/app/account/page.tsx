@@ -2,6 +2,8 @@
 
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Alert, ApiError, Badge, Button, Logo, Skeleton, ThemeToggle, createApiClient, formatDate, formatDateTime, formatNaira } from '@araf/ui';
+import { TermsConsent } from '@/components/TermsConsent';
+import type { PortalTerms } from '@/lib/types';
 
 /**
  * ARAF customer dashboard: the permanent, customer-facing home of every registered ARAF customer, whichever merchant
@@ -80,6 +82,7 @@ function Account() {
   const [tab, setTab] = useState<Tab>('home');
   const [profile, setProfile] = useState<Profile | null>(null);
   const [error, setError] = useState<unknown>(null);
+  const [terms, setTerms] = useState<PortalTerms | null>(null);
 
   const load = useCallback(async () => {
     try {
@@ -103,6 +106,9 @@ function Account() {
         return;
       }
       setProfile(await api.get<Profile>('/api/customer/profile'));
+      // First visit: the Pay with ARAF terms must be read and accepted before the dashboard.
+      const t = await api.get<PortalTerms>('/api/customer/terms');
+      setTerms(t.required ? t : null);
       setState('ready');
     } catch (e) {
       if (!DD_DEMO && e instanceof ApiError && (e.status === 401 || e.code === 'UNAUTHENTICATED' || e.code === 'SESSION_EXPIRED')) setState('signin');
@@ -111,7 +117,7 @@ function Account() {
   }, [api]);
 
   useEffect(() => {
-    const match = document.cookie.match(/(?:^|;\\s*)araf_customer_csrf=([^;]+)/);
+    const match = document.cookie.match(/(?:^|;\s*)araf_customer_csrf=([^;]+)/);
     if (match?.[1]) csrf.current = decodeURIComponent(match[1]);
     void load();
   }, [load]);
@@ -137,7 +143,8 @@ function Account() {
       {state === 'signin' && (DD_DEMO
         ? <Card title="Sign in with your Dear & Daily account"><p className="text-sm text-muted">This demo uses your existing Dear &amp; Daily customer session. Sign in there first, then return to this dashboard.</p><a className="mt-3 inline-flex min-h-[44px] items-center font-medium text-gold-strong underline" href="http://localhost:3000/login">Go to Dear &amp; Daily sign in</a></Card>
         : <SignIn initialError={error} />)}
-      {state === 'ready' && profile && (
+      {state === 'ready' && profile && terms && <TermsConsent terms={terms} onAccepted={() => setTerms(null)} />}
+      {state === 'ready' && profile && !terms && (
         <>
           {DD_DEMO && <div className="mb-4"><DemoBanner /></div>}
           <nav aria-label="Dashboard" className="-mx-4 mb-4 flex gap-1 overflow-x-auto px-4">
