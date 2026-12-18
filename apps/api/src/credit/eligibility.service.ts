@@ -1,5 +1,6 @@
 import { Inject, Injectable, forwardRef } from '@nestjs/common';
 import { z } from 'zod';
+import { createHash, createPublicKey, verify as verifySignature } from 'node:crypto';
 import {
   assessSalary,
   compareEligibilityToCart,
@@ -377,8 +378,58 @@ export class EligibilityService {
     return this.journey.view(applicationId, req);
   }
 
+  private ddHandoffConfig() {
+    const base = process.env.DD_APP_URL || process.env.NEXT_PUBLIC_DD_APP_URL || '';
+    const secret = process.env.DD_ARAF_HANDOFF_SECRET || '';
+    const pub = process.env.DD_ARAF_HANDOFF_PUBLIC_KEY || '';
+    const iss = process.env.DD_ARAF_HANDOFF_ISSUER || 'dear-daily';
+    const aud = process.env.DD_ARAF_HANDOFF_AUDIENCE || 'pay-with-araf';
+    const anySet = !!(base || secret || pub);
+    return { base, secret, pub, iss, aud, configured: !!(base && secret && pub), anySet };
+  }
+
+  private async verifyDdHandoffExternal(orderReference: string, amountKobo: number) {
+    const cfg = this.ddHandoffConfig();
+    let localExists = false;
+    try {
+      const rows = await this.prisma.$queryRaw<Array<{ id: string }>>`SELECT "id" FROM "dd_purchase_handoff_tokens" WHERE "orderReference" = ${orderReference} LIMIT 1`;
+      localExists = rows.length > 0;
+    } catch { /* table may not exist */ }
+    if (!cfg.configured) {
+      if (localExists || cfg.anySet) throw new AppError('INVALID_STATE', undefined, 'DD handoff verification is not configured');
+      return null; // not configured and no local DD record
+    }
+    const res = await fetch(cfg.base.replace(/\/$/, '') + '/api/araf/purchase/token?order_reference=' + encodeURIComponent(orderReference), { headers: { 'x-araf-handoff-secret': cfg.secret } }).catch(() => null);
+    if (!res) throw new AppError('INVALID_STATE', undefined, 'Unable to verify DD handoff');
+    if (res.status === 404) {
+      if (localExists) throw new AppError('INVALID_STATE', undefined, 'DD handoff token not found for DD-originated purchase');
+      // Fail closed when DD handoff is configured for this environment.
+      throw new AppError('INVALID_STATE', undefined, 'DD handoff token not found');
+    }
+    if (!res.ok) throw new AppError('INVALID_STATE', undefined, 'Unable to verify DD handoff');
+    const data = await res.json().catch(() => null) as { token?: string } | null;
+    const token = data?.token;
+    if (!token) throw new AppError('INVALID_STATE', undefined, 'Missing DD handoff token');
+    const [h, p, sig] = token.split('.');
+    if (!h || !p || !sig) throw new AppError('INVALID_STATE', undefined, 'Invalid DD handoff token');
+    const header = JSON.parse(Buffer.from(h, 'base64url').toString('utf8')) as { alg?: string; typ?: string };
+    if (header.alg !== 'EdDSA' || header.typ !== 'DD-ARAF-PURCHASE') throw new AppError('INVALID_STATE', undefined, 'Invalid DD handoff token');
+    const key = createPublicKey({ key: Buffer.from(cfg.pub, 'base64'), format: 'der', type: 'spki' });
+    const ok = verifySignature(null, Buffer.from(h + '.' + p), key, Buffer.from(sig, 'base64url'));
+    if (!ok) throw new AppError('INVALID_STATE', undefined, 'Invalid DD handoff signature');
+    const claims = JSON.parse(Buffer.from(p, 'base64url').toString('utf8')) as any;
+    const now = Math.floor(Date.now() / 1000);
+    if (claims.exp < now) throw new AppError('INVALID_STATE', undefined, 'DD handoff token expired');
+    if (claims.iss !== cfg.iss || claims.aud !== cfg.aud) throw new AppError('INVALID_STATE', undefined, 'DD handoff issuer/audience mismatch');
+    if (claims.order_reference !== orderReference || claims.amount_kobo !== amountKobo || claims.currency !== 'NGN') throw new AppError('INVALID_STATE', undefined, 'DD handoff claim mismatch');
+    return { token, claims, tokenHash: createHash('sha256').update(token).digest('hex') };
+  }
+
   async acceptOffer(applicationId: string, body: unknown, req: AuthedRequest) {
     const input = z.object({ offer_id: z.string().uuid(), accept_terms: z.literal(true), share_status_with_merchant: z.boolean().default(true) }).strict().parse(body);
+    const pre = await this.prisma.financingApplication.findUniqueOrThrow({ where: { id: applicationId } });
+    const preOrder = await this.prisma.merchantOrder.findUniqueOrThrow({ where: { id: pre.orderId } });
+    const ddHandoff = await this.verifyDdHandoffExternal(preOrder.merchantOrderReference, Number(pre.purchaseAmountKobo));
     await this.prisma.$transaction(async (tx) => {
       const app = await this.ctx.lockApplication(tx, applicationId);
       if (app.status !== 'OFFER_PRESENTED') throw new AppError('INVALID_STATE');
@@ -398,6 +449,28 @@ export class EligibilityService {
       const session = await tx.checkoutSession.findUniqueOrThrow({ where: { id: app.checkoutSessionId } });
       const order = await tx.merchantOrder.findUniqueOrThrow({ where: { id: app.orderId } });
       if (order.amountKobo !== app.purchaseAmountKobo || session.amountKobo !== app.purchaseAmountKobo || offer.purchaseAmountKobo !== app.purchaseAmountKobo) throw new AppError('CART_INVALID', { errors: ['CART_CHANGED'] });
+      // DD handoff atomic consume (single-use). Fail closed for DD-originated purchases.
+      if (ddHandoff) {
+        if (ddHandoff.claims.order_reference !== order.merchantOrderReference || ddHandoff.claims.amount_kobo !== Number(order.amountKobo) || ddHandoff.claims.currency !== 'NGN') {
+          throw new AppError('INVALID_STATE', undefined, 'DD handoff claim mismatch');
+        }
+        const now = new Date();
+        await tx.$executeRaw`INSERT INTO "dd_purchase_handoff_tokens" ("id","transactionId","orderReference","merchantId","amountKobo","currency","tokenHash","expiresAt","consumedAt","createdAt") VALUES (${'ddht_' + ddHandoff.tokenHash.slice(0, 24)}, ${ddHandoff.claims.transaction_id}, ${ddHandoff.claims.order_reference}, ${ddHandoff.claims.merchant_id}, ${ddHandoff.claims.amount_kobo}, ${ddHandoff.claims.currency}, ${ddHandoff.tokenHash}, ${new Date(ddHandoff.claims.exp * 1000)}, ${now}, ${now}) ON CONFLICT ("tokenHash") DO NOTHING`;
+        const rows = await tx.$queryRaw<Array<{ consumedAt: Date | null }>>`SELECT "consumedAt" FROM "dd_purchase_handoff_tokens" WHERE "tokenHash" = ${ddHandoff.tokenHash} LIMIT 1`;
+        const row = rows[0];
+        if (!row) throw new AppError('INVALID_STATE', undefined, 'DD handoff replay protection unavailable');
+        if (row.consumedAt) {
+          const consumedAt = new Date(row.consumedAt).getTime();
+          if (Math.abs(consumedAt - now.getTime()) > 5000) throw new AppError('CONFLICT', undefined, 'DD handoff token already consumed');
+        } else {
+          const updated = await tx.$queryRaw<Array<{ id: string }>>`UPDATE "dd_purchase_handoff_tokens" SET "consumedAt" = ${now} WHERE "tokenHash" = ${ddHandoff.tokenHash} AND "consumedAt" IS NULL RETURNING "id"`;
+          if (updated.length === 0) throw new AppError('CONFLICT', undefined, 'DD handoff token already consumed');
+        }
+      } else {
+        const cfg = this.ddHandoffConfig();
+        const localRows = await tx.$queryRaw<Array<{ id: string }>>`SELECT "id" FROM "dd_purchase_handoff_tokens" WHERE "orderReference" = ${order.merchantOrderReference} LIMIT 1`.catch(() => [] as Array<{ id: string }>);
+        if (localRows.length > 0 || cfg.configured || cfg.anySet) throw new AppError('INVALID_STATE', undefined, 'DD handoff verification required');
+      }
       const reservation = await tx.exposureReservation.findUnique({ where: { applicationId } });
       if (!reservation || reservation.status !== 'ACTIVE') throw new AppError('EXPOSURE_LIMIT_EXCEEDED');
       await this.journey.recordConsents(applicationId, ['FINANCING_TERMS', ...(input.share_status_with_merchant ? ['DATA_SHARING'] : [])], req, tx);

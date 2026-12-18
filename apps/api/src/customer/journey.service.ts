@@ -154,7 +154,7 @@ export class JourneyService {
       headers: { 'x-araf-handoff-secret': secret },
       
     });
-    if (res.status === 404) return; // legacy/non-DD session
+    if (res.status === 404) throw new AppError('INVALID_STATE', undefined, 'Dear & Daily purchase handoff token not found');
     if (!res.ok) throw new AppError('INVALID_STATE', undefined, 'Unable to verify Dear & Daily purchase handoff');
     const data = await res.json().catch(() => null) as { token?: string } | null;
     const token = data?.token;
