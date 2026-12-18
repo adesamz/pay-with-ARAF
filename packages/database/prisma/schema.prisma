@@ -509,10 +509,42 @@ model CustomerPortalAccount {
   sessions          CustomerPortalSession[]
   checkoutLinks     CheckoutCustomerLink[]
   externalIdentities CustomerExternalIdentity[]
+  authenticator CustomerPortalAuthenticator?
+  authenticatorChallenges CustomerPortalAuthenticatorChallenge[]
 
   @@unique([environment, emailNormalized])
   @@unique([environment, supabaseUserId])
   @@map("customer_portal_accounts")
+}
+
+/// TOTP authenticator app enrollment for a customer portal account (Google Authenticator, Authy, etc.).
+model CustomerPortalAuthenticator {
+  id              String                @id @default(uuid())
+  loginAccountId  String                @unique
+  loginAccount    CustomerPortalAccount @relation(fields: [loginAccountId], references: [id], onDelete: Cascade)
+  secretEncrypted String
+  verifiedAt      DateTime?
+  lastUsedStep    BigInt?
+  createdAt       DateTime              @default(now())
+  updatedAt       DateTime              @updatedAt
+
+  @@map("customer_portal_authenticators")
+}
+
+/// Short-lived, single-use challenge issued only after Dear & Daily has authenticated the customer.
+model CustomerPortalAuthenticatorChallenge {
+  id             String                @id @default(uuid())
+  loginAccountId String
+  loginAccount   CustomerPortalAccount @relation(fields: [loginAccountId], references: [id], onDelete: Cascade)
+  tokenHash      String                @unique
+  attempts       Int                   @default(0)
+  returnTo       String                @default("/account")
+  expiresAt      DateTime
+  consumedAt     DateTime?
+  createdAt      DateTime              @default(now())
+
+  @@index([loginAccountId, expiresAt])
+  @@map("customer_portal_authenticator_challenges")
 }
 
 /// External federated identity mapping (e.g. Dear & Daily). Immutable provider+subject is the ownership key.

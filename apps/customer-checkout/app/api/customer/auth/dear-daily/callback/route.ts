@@ -55,6 +55,8 @@ export async function GET(req: NextRequest) {
   const data = (await r.json().catch(() => ({}))) as {
     return_to?: string;
     error?: { code?: string };
+    csrf_token?: string;
+    mfa_required?: boolean;
   };
 
   if (!r.ok) {
@@ -63,7 +65,7 @@ export async function GET(req: NextRequest) {
   }
 
   const returnTo =
-    typeof data.return_to === 'string' && data.return_to.startsWith('/') && !data.return_to.startsWith('//')
+    typeof data.return_to === 'string' && data.return_to.startsWith('/') && !data.return_to.startsWith('//') && !data.return_to.includes('\\')
       ? data.return_to
       : '/account';
 
@@ -72,5 +74,20 @@ export async function GET(req: NextRequest) {
   const setCookies = headersWithGetSetCookie.getSetCookie?.() ?? [];
   for (const cookie of setCookies) out.headers.append('set-cookie', cookie);
   out.cookies.delete(COOKIE);
+
+  // Enrolled customers complete their ARAF authenticator challenge before a portal session is issued.
+  if (data.mfa_required === true) return out;
+  if (typeof data.csrf_token !== 'string' || data.csrf_token.length < 20 || data.csrf_token.length > 512) {
+    return failure(req, 'dd_auth_failed');
+  }
+
+  // This anti-CSRF value is readable by the API client; it is not an authentication credential.
+  out.cookies.set('araf_customer_csrf', data.csrf_token, {
+    httpOnly: false,
+    secure: process.env.NODE_ENV === 'production',
+    sameSite: 'lax',
+    path: '/',
+    maxAge: 12 * 60 * 60,
+  });
   return out;
 }
