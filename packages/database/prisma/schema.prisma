@@ -1911,3 +1911,21 @@ model CheckoutCustomerLink {
   @@index([portalAccountId])
   @@map("checkout_customer_links")
 }
+
+
+model DdPurchaseHandoffToken {
+  id             String   @id @default(cuid())
+  transactionId  String
+  orderReference String
+  merchantId     String
+  amountKobo     Int
+  currency       String   @default("NGN")
+  tokenHash      String   @unique
+  expiresAt      DateTime
+  consumedAt     DateTime?
+  createdAt      DateTime @default(now())
+
+  @@index([orderReference])
+  @@index([transactionId])
+  @@map("dd_purchase_handoff_tokens")
+}
