@@ -4,7 +4,8 @@ import { useState } from 'react';
 import { Button } from '@araf/ui';
 import type { PortalTerms } from '@/lib/types';
 
-function portalCsrf(): string | null {
+/** CSRF token of the Pay with ARAF portal session, left readable by the Dear & Daily sign-in callback. */
+export function portalCsrf(): string | null {
   const match = document.cookie.match(/(?:^|;\s*)araf_customer_csrf=([^;]+)/);
   return match?.[1] ? decodeURIComponent(match[1]) : null;
 }

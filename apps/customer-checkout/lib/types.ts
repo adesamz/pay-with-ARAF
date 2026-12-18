@@ -43,6 +43,8 @@ export interface Summary {
   tracker_stage: TrackerStage | null;
   /** Dear & Daily checkouts: the terms the customer must accept on the first visit (null otherwise). */
   portal_terms?: PortalTerms | null;
+  /** Dear & Daily demo: when this checkout was recorded as submitted (null until then). */
+  submitted_at?: string | null;
 }
 
 export interface Offer {

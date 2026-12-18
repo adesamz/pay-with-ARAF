@@ -757,6 +757,9 @@ model CheckoutSession {
   customerPrefillEncrypted String?
   expiresAt          DateTime
   openedAt           DateTime?
+  /// Dear & Daily demo: when the signed-in customer's checkout was recorded as submitted (sent once to the merchant
+  /// as application.submitted). A checkout-session fact only; the application state is not moved.
+  submittedAt        DateTime?
   createdAt          DateTime      @default(now())
   application        FinancingApplication?
 

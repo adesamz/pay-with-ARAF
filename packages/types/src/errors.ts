@@ -55,6 +55,7 @@ export const ERRORS = {
   SESSION_IN_USE: E(409, 'This checkout is already open in another browser. Return to that browser to continue.', 'CUSTOMER'),
   LINK_TOKEN_INVALID: E(401, 'This checkout link is not valid for your account. Start again from Dear & Daily.', 'CUSTOMER'),
   LINK_TOKEN_EXPIRED: E(410, 'This checkout link has expired. Start again from Dear & Daily.', 'CUSTOMER'),
+  TERMS_REQUIRED: E(403, 'Please read and agree to the Pay with ARAF terms first.', 'CUSTOMER'),
   TERMS_CHANGED: E(409, 'The terms have changed. Please review the current version and agree again.', 'CUSTOMER'),
   CHECKOUT_OTHER_ACCOUNT: E(403, 'This checkout belongs to a different Dear & Daily account. Sign in to Dear & Daily as the customer who placed the order.', 'CUSTOMER'),
   LINK_TOKEN_USED: E(409, 'This checkout link has already been used. Start again from Dear & Daily.', 'CUSTOMER'),

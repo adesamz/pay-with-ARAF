@@ -246,7 +246,37 @@ export class JourneyService {
       tracker_stage: deriveTrackerStage(app.status as ApplicationState, this.config.CUSTOMER_FINANCING_ENABLED),
       // Dear & Daily checkouts: the Pay with ARAF Terms and Privacy Notice the customer must accept on the first visit.
       portal_terms: portal ? portal.terms : null,
+      submitted_at: session.submittedAt,
     };
+  }
+
+  /**
+   * Dear & Daily demo (financing off): record the signed-in customer's checkout as submitted, once, and tell Dear &
+   * Daily with the signed `application.submitted` webhook (outbox, same transaction). Only the checkout's own Dear &
+   * Daily customer, after accepting the Pay with ARAF terms, can do this. The application state is not moved: there
+   * is no credit check or ARAF review in the demo, so this is a checkout-session fact (submittedAt), not a transition.
+   */
+  async submitForReview(sessionId: string, req: AuthedRequest) {
+    if (this.config.CUSTOMER_FINANCING_ENABLED) throw new AppError('INVALID_STATE', undefined, 'With financing enabled, submission follows the financing journey.');
+    const { session, app } = await this.appBySession(sessionId);
+    const portal = await this.assertDdPortalIdentity(session as any, req, null);
+    if (!portal) throw new AppError('FORBIDDEN', undefined, 'Only Dear & Daily checkouts are submitted this way.');
+    if (portal.terms.required) throw new AppError('TERMS_REQUIRED');
+    if (['SUPERSEDED', 'CANCELLED'].includes(session.status)) throw new AppError('CHECKOUT_EXPIRED');
+    await this.prisma.$transaction(async (tx) => {
+      // Only the request that moves submittedAt from null emits the webhook, so repeats never send it twice.
+      const { count } = await tx.checkoutSession.updateMany({ where: { id: session.id, submittedAt: null }, data: { submittedAt: new Date() } });
+      if (count !== 1) return;
+      await this.emitMerchant(tx, app, 'application.submitted', { status: 'SUBMITTED', tracker_stage: 'SUBMITTED' });
+      await this.audit.record({ ...req.actor, type: 'CUSTOMER', id: portal.portalAccountId }, {
+        action: 'checkout.submitted',
+        resourceType: 'CHECKOUT_SESSION',
+        resourceId: session.id,
+        after: { application_reference: app.reference, merchant_order_reference: session.order.merchantOrderReference },
+      }, tx);
+    });
+    const { submittedAt } = await this.prisma.checkoutSession.findUniqueOrThrow({ where: { id: session.id }, select: { submittedAt: true } });
+    return { submitted: true as const, submitted_at: submittedAt, tracker_stage: 'SUBMITTED' as const };
   }
 
   financingEnabled() {

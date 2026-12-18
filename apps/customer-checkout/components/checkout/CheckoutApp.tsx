@@ -13,7 +13,7 @@ import { ErrorNotice, MerchantLink, SecurityNote } from './ui';
 import { CancelApplication } from './steps/Cancel';
 import { initEmbed, isEmbedded, post } from '@/lib/embed';
 import { ApprovalTracker } from './ApprovalTracker';
-import { TermsConsent } from '../TermsConsent';
+import { TermsConsent, portalCsrf } from '../TermsConsent';
 
 export type ReturnAction =
   | { kind: 'account-opening'; state: string | null }
@@ -409,6 +409,21 @@ function CheckoutOnlyScreen({ summary }: { summary: Summary }) {
   const cancelUrl = safeHref(summary.cancel_url);
   // First visit: the customer reads and agrees to the Pay with ARAF terms before anything else.
   const [termsDone, setTermsDone] = useState(!summary.portal_terms?.required);
+  // Once the terms are accepted, record the checkout as submitted (Pay with ARAF then tells Dear & Daily, once).
+  // The call is idempotent; a failure leaves the page as it is and is tried again on the next visit.
+  const submitted = useRef(Boolean(summary.submitted_at));
+  useEffect(() => {
+    if (!termsDone || !summary.portal_terms || submitted.current) return;
+    submitted.current = true;
+    void fetch(`/api/checkout/sessions/${encodeURIComponent(summary.session_id)}/submit`, {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'content-type': 'application/json', 'x-csrf-token': portalCsrf() ?? '' },
+      body: '{}',
+    }).catch(() => {
+      /* network failure: the next visit tries again */
+    });
+  }, [termsDone, summary.portal_terms, summary.session_id]);
   if (!termsDone && summary.portal_terms) {
     return (
       <div className="min-h-screen bg-bg">

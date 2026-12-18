@@ -3,7 +3,7 @@ import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { createHarness, type Harness } from './harness';
+import { createHarness, drain, type Harness } from './harness';
 import { cart, createCheckout, onboardPartner, type OnboardedPartner } from './flows';
 
 /**
@@ -46,7 +46,7 @@ class FakeDearDaily {
   }
 }
 
-const ENV = ['ARAF_DD_HANDOFF_EXCHANGE_URL', 'ARAF_DD_HANDOFF_SECRET', 'ARAF_DD_HANDOFF_CLIENT_ID', 'ARAF_DD_HANDOFF_CALLBACK_URL'] as const;
+const ENV = ['ARAF_DD_HANDOFF_EXCHANGE_URL', 'ARAF_DD_HANDOFF_SECRET', 'ARAF_DD_HANDOFF_CLIENT_ID', 'ARAF_DD_HANDOFF_CALLBACK_URL', 'CUSTOMER_FINANCING_ENABLED'] as const;
 
 describe('Dear & Daily sign-in into the customer\'s own checkout', () => {
   let h: Harness;
@@ -71,9 +71,11 @@ describe('Dear & Daily sign-in into the customer\'s own checkout', () => {
     dd = new FakeDearDaily();
     await dd.start();
     for (const k of ENV) saved[k] = process.env[k];
-    Object.assign(process.env, { ARAF_DD_HANDOFF_EXCHANGE_URL: `${dd.url}/api/araf/handoff/exchange`, ARAF_DD_HANDOFF_SECRET: SECRET, ARAF_DD_HANDOFF_CLIENT_ID: CLIENT_ID, ARAF_DD_HANDOFF_CALLBACK_URL: CALLBACK });
+    Object.assign(process.env, { ARAF_DD_HANDOFF_EXCHANGE_URL: `${dd.url}/api/araf/handoff/exchange`, ARAF_DD_HANDOFF_SECRET: SECRET, ARAF_DD_HANDOFF_CLIENT_ID: CLIENT_ID, ARAF_DD_HANDOFF_CALLBACK_URL: CALLBACK, CUSTOMER_FINANCING_ENABLED: 'false' }); // the demo: no BVN, credit or ARAF
     h = await createHarness();
     mall = await onboardPartner(h, { name: 'Dear & Daily Test' });
+    const wh = await mall.portal.post('/api/partner-portal/webhooks', { url: h.receiver.url, events: [] });
+    h.receiver.secret = wh.body.signing_secret;
   }, 180_000);
 
   afterAll(async () => {
@@ -106,7 +108,8 @@ describe('Dear & Daily sign-in into the customer\'s own checkout', () => {
     expect(mine.body.merchant_order_reference).toBe(order);
     expect(mine.body.items).toHaveLength(1);
     expect(mine.body.items[0].name).toBe('Sandbox Smartphone X');
-    expect(mine.body).toHaveProperty('tracker_stage');
+    expect(mine.body.tracker_stage).toBe('SUBMITTED');
+    expect(mine.body.financing_enabled).toBe(false);
 
     // First visit: the Pay with ARAF terms are shown and NOT yet accepted (Dear & Daily sign-in accepts nothing).
     expect(mine.body.portal_terms.required).toBe(true);
@@ -121,6 +124,11 @@ describe('Dear & Daily sign-in into the customer\'s own checkout', () => {
     expect((await accept(current)).body.error.code).toBe('CSRF_FAILED');
     expect((await accept({ ...current, terms_version: '2026-12.1' }, a.csrf)).status).toBe(409);
     expect((await account()).termsAcceptedAt).toBeNull();
+    // Submitting needs the terms accepted first.
+    const submit = (agent: typeof a) => agent.post(`${path}/submit`).set('x-csrf-token', agent.csrf).send({});
+    const early = await submit(a);
+    expect(early.status).toBe(403);
+    expect(early.body.error.code).toBe('TERMS_REQUIRED');
     const ok = await accept(current, a.csrf);
     expect(ok.status, JSON.stringify(ok.body)).toBe(200);
     const accepted = await account();
@@ -130,12 +138,35 @@ describe('Dear & Daily sign-in into the customer\'s own checkout', () => {
     expect(await h.prisma.documentVersion.count({ where: { docType: { in: ['REGISTRATION_TERMS', 'PRIVACY_NOTICE'] }, version: current.terms_version } })).toBe(2);
     expect((await a.get(path)).body.portal_terms.required).toBe(false);
 
+    // Submitted once: Dear & Daily receives exactly one signed application.submitted, however often the page asks.
+    const submittedEvents = () => h.receiver.events('application.submitted').filter((e) => e.body.data.merchant_order_reference === order);
+    const first = await submit(a);
+    expect(first.status, JSON.stringify(first.body)).toBe(200);
+    expect(first.body.tracker_stage).toBe('SUBMITTED');
+    await drain(h);
+    expect(submittedEvents()).toHaveLength(1);
+    expect(submittedEvents()[0].valid).toBe(true);
+    expect(submittedEvents()[0].body.data.status).toBe('SUBMITTED');
+    expect(submittedEvents()[0].body.data.application_reference).toBe(created.body.application_reference);
+    expect((await submit(a)).status).toBe(200);
+    await drain(h);
+    expect(submittedEvents()).toHaveLength(1);
+    expect((await a.get(path)).body.submitted_at).toBeTruthy();
+    // The application itself is not moved: there is no credit check or ARAF review in the demo.
+    expect((await h.prisma.financingApplication.findFirstOrThrow({ where: { reference: created.body.application_reference } })).status).toBe('CREATED');
+
+
     // Mr B, signed in as himself, is refused and learns nothing about the order.
     const b = await signedInAs(mrB);
     const theirs = await b.get(path);
     expect(theirs.status).toBe(403);
     expect(theirs.body.error.code).toBe('CHECKOUT_OTHER_ACCOUNT');
     expect(JSON.stringify(theirs.body)).not.toContain(order);
+    const bSubmit = await submit(b);
+    expect(bSubmit.status).toBe(403);
+    expect(bSubmit.body.error.code).toBe('CHECKOUT_OTHER_ACCOUNT');
+    await drain(h);
+    expect(submittedEvents()).toHaveLength(1);
 
     // Identities are stored under the fixed provider name, never the one the response claimed.
     const ids = await h.prisma.customerExternalIdentity.findMany({ where: { subject: { in: [mrA.id, mrB.id] } } });

@@ -10,7 +10,11 @@ The demo journey (sandbox only; no BVN, no credit check, no ARAF):
    checkout). The customer is already signed in at Dear & Daily, so no sign-in or sign-up screen appears.
 4. On the first visit only, the customer reads the Pay with ARAF Terms and Privacy Notice and agrees (tick box,
    "Agree and continue"). Nothing is recorded as accepted until they do; the exact versions shown are recorded.
-5. The customer sees their own cart and the tracker at **Submitted**. Anyone signed in as a different Dear & Daily
+5. The customer sees their own cart and the tracker at **Submitted**. The page then records the checkout as
+   submitted (`POST /api/checkout/sessions/{id}/submit`, signed-in customer only, after the terms) and Pay with ARAF
+   sends Dear & Daily one signed webhook, `application.submitted`, with `data.status = "SUBMITTED"` (plus
+   `application_reference` and `merchant_order_reference`). Repeats never send it twice. The application state is not
+   moved: there is no credit check or ARAF review in the demo. Anyone signed in as a different Dear & Daily
    customer is refused (`CHECKOUT_OTHER_ACCOUNT`); a guest cannot choose Pay with ARAF at all.
 
 The terms wording in `apps/api/src/customer-account/documents.ts` is PROPOSED: Legal and Compliance must supply and
@@ -46,7 +50,8 @@ Leave `DD_ARAF_HANDOFF_ISSUER` and `DD_ARAF_HANDOFF_AUDIENCE` unset (defaults `d
 
 ## Once
 
-1. **Databases.** Pay with ARAF: `cd packages/database && npx prisma migrate deploy` (this also clears the terms
+1. **Databases.** Pay with ARAF: `cd packages/database && npx prisma migrate deploy` (this adds
+   `checkout_sessions.submittedAt` and also clears the terms
    acceptance that earlier Dear & Daily sign-ins recorded without showing the terms, so those customers are asked). Dear & Daily: apply
    `supabase/migrations/20261217000200_araf_handoff_codes.sql` and
    `20261218120000_araf_purchase_handoff_tokens.sql` to its Supabase project.
@@ -60,7 +65,8 @@ Sign in to Dear & Daily as customer A, place an order with Pay with ARAF: you la
 "Submitted" highlighted, with no screen in between. Copy that checkout address, sign in to Dear & Daily as customer
 B in a private window and open it: Pay with ARAF refuses it.
 
-Automated: `apps/api/test/dear-daily-handoff.test.ts` (Pay with ARAF) and
+Automated: `apps/api/test/dear-daily-handoff.test.ts` (Pay with ARAF: sign-in, Mr A / Mr B, terms, one
+`application.submitted`) and
 `tests/unit/araf-sandbox.test.ts` (Dear & Daily).
 
 ## Known gaps (demo)

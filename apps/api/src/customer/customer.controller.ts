@@ -3,7 +3,7 @@ import { FileInterceptor } from '@nestjs/platform-express';
 import type { Response } from 'express';
 import { z } from 'zod';
 import { AppError } from '../common/errors';
-import { Ctx, Customer, Public, type AuthedRequest } from '../auth/auth.guard';
+import { Ctx, Customer, CustomerPortal, Public, type AuthedRequest } from '../auth/auth.guard';
 import { JourneyService } from './journey.service';
 import { StatementsService } from './statements.service';
 import { EligibilityService } from '../credit/eligibility.service';
@@ -45,6 +45,14 @@ export class CustomerController {
   link(@Param('sessionId') sessionId: string, @Body() body: unknown) {
     const { token } = z.object({ token: z.string().min(32).max(128) }).strict().parse(body);
     return this.journey.link(sessionId, token, false);
+  }
+
+  /** Dear & Daily demo: the signed-in customer's checkout is recorded as submitted and Dear & Daily is told, once. */
+  @Post('submit')
+  @HttpCode(200)
+  @CustomerPortal()
+  submit(@Param('sessionId') sessionId: string, @Ctx() req: AuthedRequest) {
+    return this.journey.submitForReview(sessionId, req);
   }
 
   @Post('open')
