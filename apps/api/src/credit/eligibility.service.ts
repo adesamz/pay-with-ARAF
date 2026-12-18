@@ -427,6 +427,7 @@ export class EligibilityService {
     if (claims.exp < now) throw new AppError('INVALID_STATE', undefined, 'DD handoff token expired');
     if (claims.iss !== cfg.iss || claims.aud !== cfg.aud) throw new AppError('INVALID_STATE', undefined, 'DD handoff issuer/audience mismatch');
     if (claims.order_reference !== orderReference || claims.amount_kobo !== amountKobo || claims.currency !== 'NGN') throw new AppError('INVALID_STATE', undefined, 'DD handoff claim mismatch');
+    if (!claims.customer_ref || typeof claims.customer_ref !== 'string') throw new AppError('INVALID_STATE', undefined, 'DD handoff customer reference missing');
     return { token, claims, tokenHash: createHash('sha256').update(token).digest('hex') };
   }
 

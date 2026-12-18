@@ -171,7 +171,7 @@ export class JourneyService {
     const key = createPublicKey({ key: Buffer.from(pub, 'base64'), format: 'der', type: 'spki' });
     const ok = verifySignature(null, Buffer.from(signedData), key, Buffer.from(sigB64, 'base64url'));
     if (!ok) throw new AppError('INVALID_STATE', undefined, 'Invalid Dear & Daily purchase handoff signature');
-    const claims = JSON.parse(Buffer.from(payloadB64, 'base64url').toString('utf8')) as { order_reference: string; amount_kobo: number; currency: string; exp: number; iat: number; iss: string; aud: string; merchant_id: string; transaction_id: string };
+    const claims = JSON.parse(Buffer.from(payloadB64, 'base64url').toString('utf8')) as { order_reference: string; amount_kobo: number; currency: string; exp: number; iat: number; iss: string; aud: string; merchant_id: string; transaction_id: string; customer_ref?: string };
     const now = Math.floor(Date.now() / 1000);
     if (claims.exp < now) throw new AppError('INVALID_STATE', undefined, 'Dear & Daily purchase handoff expired');
     if (claims.currency !== 'NGN' || claims.order_reference !== orderReference || claims.amount_kobo !== amountKobo) {
@@ -180,6 +180,7 @@ export class JourneyService {
     const iss = process.env.DD_ARAF_HANDOFF_ISSUER ?? 'dear-daily';
     const aud = process.env.DD_ARAF_HANDOFF_AUDIENCE ?? 'pay-with-araf';
     if (claims.iss !== iss || claims.aud !== aud) throw new AppError('INVALID_STATE', undefined, 'Dear & Daily purchase handoff mismatch');
+    if (!claims.customer_ref) throw new AppError('INVALID_STATE', undefined, 'Dear & Daily handoff customer reference missing');
     // Record in ARAF DB for replay/audit (best effort; atomic endpoint is also available).
     const tokenHash = createHash('sha256').update(token).digest('hex');
     try {

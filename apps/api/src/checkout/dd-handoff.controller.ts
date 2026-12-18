@@ -4,7 +4,7 @@ import { AppError } from '../common/errors';
 import { PrismaService } from '../common/prisma.service';
 import { Public } from '../auth/auth.guard';
 
-type Claims = { iss: string; aud: string; merchant_id: string; order_reference: string; amount_kobo: number; currency: 'NGN'; transaction_id: string; iat: number; exp: number };
+type Claims = { iss: string; aud: string; merchant_id: string; customer_ref: string; order_reference: string; amount_kobo: number; currency: 'NGN'; transaction_id: string; iat: number; exp: number };
 
 function verifySignature(token: string): Claims {
   const parts = token.split('.');
@@ -29,6 +29,7 @@ function verifySignature(token: string): Claims {
   const aud = process.env.DD_ARAF_HANDOFF_AUDIENCE ?? 'pay-with-araf';
   const iss = process.env.DD_ARAF_HANDOFF_ISSUER ?? 'dear-daily';
   if (claims.aud !== aud || claims.iss !== iss) throw new AppError('VALIDATION_FAILED', undefined, 'Handoff issuer/audience mismatch');
+  if (!claims.customer_ref) throw new AppError('VALIDATION_FAILED', undefined, 'Handoff customer reference missing');
   return claims;
 }
 

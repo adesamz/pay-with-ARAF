@@ -26,6 +26,7 @@ function verifySignature(token: string): Claims {
   const aud = process.env.DD_ARAF_HANDOFF_AUDIENCE ?? "pay-with-araf";
   const iss = process.env.DD_ARAF_HANDOFF_ISSUER ?? "dear-daily";
   if (claims.aud !== aud || claims.iss !== iss) throw new Error("claim_mismatch");
+  if (!(claims as any).customer_ref) throw new Error("missing_customer_ref");
   return claims;
 }
 
