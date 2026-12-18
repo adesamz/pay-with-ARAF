@@ -4,16 +4,21 @@ import { createPublicKey, verify, createHash } from "node:crypto";
 type Claims = { iss: string; aud: string; merchant_id: string; order_reference: string; amount_kobo: number; currency: "NGN"; transaction_id: string; iat: number; exp: number };
 
 function verifySignature(token: string): Claims {
-  const [h, p, s] = token.split(".");
-  if (!h || !p || !s) throw new Error("invalid_format");
-  const header = JSON.parse(Buffer.from(h, "base64url").toString("utf8"));
-  if (header.alg !== "EdDSA" || header.typ !== "DD-ARAF-PURCHASE") throw new Error("invalid_header");
+  const parts = token.split(".");
+  if (parts.length < 2 || parts.length > 3) throw new Error("invalid_format");
+  const payloadB64 = parts.length === 3 ? parts[1] : parts[0];
+  const sigB64 = parts.length === 3 ? parts[2] : parts[1];
+  const signedData = parts.length === 3 ? (parts[0] + "." + parts[1]) : parts[0];
+  if (parts.length === 3) {
+    const header = JSON.parse(Buffer.from(parts[0], "base64url").toString("utf8"));
+    if (header.alg !== "EdDSA" || header.typ !== "DD-ARAF-PURCHASE") throw new Error("invalid_header");
+  }
   const pub = process.env.DD_ARAF_HANDOFF_PUBLIC_KEY;
   if (!pub) throw new Error("missing_public_key");
   const key = createPublicKey({ key: Buffer.from(pub, "base64"), format: "der", type: "spki" });
-  const ok = verify(null, Buffer.from(h + "." + p), key, Buffer.from(s, "base64url"));
+  const ok = verify(null, Buffer.from(signedData), key, Buffer.from(sigB64, "base64url"));
   if (!ok) throw new Error("bad_signature");
-  const claims = JSON.parse(Buffer.from(p, "base64url").toString("utf8")) as Claims;
+  const claims = JSON.parse(Buffer.from(payloadB64, "base64url").toString("utf8")) as Claims;
   const now = Math.floor(Date.now() / 1000);
   if (claims.exp < now) throw new Error("expired");
   if (claims.iat > now + 60) throw new Error("invalid_iat");

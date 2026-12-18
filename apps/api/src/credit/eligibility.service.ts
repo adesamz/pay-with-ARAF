@@ -410,14 +410,19 @@ export class EligibilityService {
     const data = await res.json().catch(() => null) as { token?: string } | null;
     const token = data?.token;
     if (!token) throw new AppError('INVALID_STATE', undefined, 'Missing DD handoff token');
-    const [h, p, sig] = token.split('.');
-    if (!h || !p || !sig) throw new AppError('INVALID_STATE', undefined, 'Invalid DD handoff token');
-    const header = JSON.parse(Buffer.from(h, 'base64url').toString('utf8')) as { alg?: string; typ?: string };
-    if (header.alg !== 'EdDSA' || header.typ !== 'DD-ARAF-PURCHASE') throw new AppError('INVALID_STATE', undefined, 'Invalid DD handoff token');
+    const parts = token.split('.');
+    if (parts.length < 2 || parts.length > 3) throw new AppError('INVALID_STATE', undefined, 'Invalid DD handoff token');
+    const payloadB64 = parts.length === 3 ? parts[1] : parts[0];
+    const sigB64 = parts.length === 3 ? parts[2] : parts[1];
+    const signedData = parts.length === 3 ? (parts[0] + '.' + parts[1]) : parts[0];
+    if (parts.length === 3) {
+      const header = JSON.parse(Buffer.from(parts[0], 'base64url').toString('utf8')) as { alg?: string; typ?: string };
+      if (header.alg !== 'EdDSA' || header.typ !== 'DD-ARAF-PURCHASE') throw new AppError('INVALID_STATE', undefined, 'Invalid DD handoff token');
+    }
     const key = createPublicKey({ key: Buffer.from(cfg.pub, 'base64'), format: 'der', type: 'spki' });
-    const ok = verifySignature(null, Buffer.from(h + '.' + p), key, Buffer.from(sig, 'base64url'));
+    const ok = verifySignature(null, Buffer.from(signedData), key, Buffer.from(sigB64, 'base64url'));
     if (!ok) throw new AppError('INVALID_STATE', undefined, 'Invalid DD handoff signature');
-    const claims = JSON.parse(Buffer.from(p, 'base64url').toString('utf8')) as any;
+    const claims = JSON.parse(Buffer.from(payloadB64, 'base64url').toString('utf8')) as any;
     const now = Math.floor(Date.now() / 1000);
     if (claims.exp < now) throw new AppError('INVALID_STATE', undefined, 'DD handoff token expired');
     if (claims.iss !== cfg.iss || claims.aud !== cfg.aud) throw new AppError('INVALID_STATE', undefined, 'DD handoff issuer/audience mismatch');

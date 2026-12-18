@@ -159,14 +159,19 @@ export class JourneyService {
     const data = await res.json().catch(() => null) as { token?: string } | null;
     const token = data?.token;
     if (!token) throw new AppError('INVALID_STATE', undefined, 'Missing Dear & Daily purchase handoff token');
-    const [h, p, sig] = token.split('.');
-    if (!h || !p || !sig) throw new AppError('INVALID_STATE', undefined, 'Invalid Dear & Daily purchase handoff token');
-    const header = JSON.parse(Buffer.from(h, 'base64url').toString('utf8')) as { alg?: string; typ?: string };
-    if (header.alg !== 'EdDSA' || header.typ !== 'DD-ARAF-PURCHASE') throw new AppError('INVALID_STATE', undefined, 'Invalid Dear & Daily purchase handoff token');
+    const parts = token.split('.');
+    if (parts.length < 2 || parts.length > 3) throw new AppError('INVALID_STATE', undefined, 'Invalid Dear & Daily purchase handoff token');
+    const payloadB64 = parts.length === 3 ? parts[1] : parts[0];
+    const sigB64 = parts.length === 3 ? parts[2] : parts[1];
+    const signedData = parts.length === 3 ? (parts[0] + '.' + parts[1]) : parts[0];
+    if (parts.length === 3) {
+      const header = JSON.parse(Buffer.from(parts[0], 'base64url').toString('utf8')) as { alg?: string; typ?: string };
+      if (header.alg !== 'EdDSA' || header.typ !== 'DD-ARAF-PURCHASE') throw new AppError('INVALID_STATE', undefined, 'Invalid Dear & Daily purchase handoff token');
+    }
     const key = createPublicKey({ key: Buffer.from(pub, 'base64'), format: 'der', type: 'spki' });
-    const ok = verifySignature(null, Buffer.from(h + '.' + p), key, Buffer.from(sig, 'base64url'));
+    const ok = verifySignature(null, Buffer.from(signedData), key, Buffer.from(sigB64, 'base64url'));
     if (!ok) throw new AppError('INVALID_STATE', undefined, 'Invalid Dear & Daily purchase handoff signature');
-    const claims = JSON.parse(Buffer.from(p, 'base64url').toString('utf8')) as { order_reference: string; amount_kobo: number; currency: string; exp: number; iat: number; iss: string; aud: string; merchant_id: string; transaction_id: string };
+    const claims = JSON.parse(Buffer.from(payloadB64, 'base64url').toString('utf8')) as { order_reference: string; amount_kobo: number; currency: string; exp: number; iat: number; iss: string; aud: string; merchant_id: string; transaction_id: string };
     const now = Math.floor(Date.now() / 1000);
     if (claims.exp < now) throw new AppError('INVALID_STATE', undefined, 'Dear & Daily purchase handoff expired');
     if (claims.currency !== 'NGN' || claims.order_reference !== orderReference || claims.amount_kobo !== amountKobo) {
