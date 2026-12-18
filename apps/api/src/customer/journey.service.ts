@@ -2,7 +2,7 @@ import { Inject, Injectable } from '@nestjs/common';
 import { ModuleRef } from '@nestjs/core';
 import type { Response } from 'express';
 import { z } from 'zod';
-import { classifyScore, customerCreditMessage, isAgeEligible, isValidBvnFormat, type ApplicationState } from '@araf/business-rules';
+import { classifyScore, customerCreditMessage, deriveTrackerStage, isAgeEligible, isValidBvnFormat, type ApplicationState } from '@araf/business-rules';
 import { ALTBANK_BANK_CODE, ProviderError, APP_IDENTITY } from '@araf/integrations';
 import { ownershipConfidence } from './ownership';
 import { generateNumericOtp, hashOtp, maskAccountNumber, maskEmail, maskPhone, randomToken, safeEqual, sha256Hex, signStateToken, verifyOtp, verifyStateToken, hmacSha256Hex } from '@araf/security';
@@ -19,8 +19,8 @@ import { customerStatus, equityView, n } from '../applications/presenters';
 import { WebhooksService } from '../webhooks/webhooks.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { ArafReportingService } from '../araf/araf-reporting.service';
-import { CUSTOMER_COOKIE, type AuthedRequest } from '../auth/auth.guard';
-import { decideLinkConsumption, decideOpen, linkTokenHash as hashLinkToken, summaryVisibility } from '@araf/security';
+import { CUSTOMER_COOKIE, CUSTOMER_PORTAL_COOKIE, type AuthedRequest } from '../auth/auth.guard';
+import { DD_PROVIDER, ddCustomerReference, decideLinkConsumption, decideOpen, linkTokenHash as hashLinkToken, summaryVisibility } from '@araf/security';
 
 export const CONSENTS = {
   IDENTITY_VERIFICATION: { version: '2026-11.1', required: true, basis: 'CONSENT', provider: 'BVN identity service', text: 'I authorise The Alternative Bank to verify my identity using my BVN and date of birth.' },
@@ -241,6 +241,8 @@ export class JourneyService {
       sandbox: app.environment === 'SANDBOX',
       identity_verified: !['CREATED', 'IDENTITY_PENDING'].includes(app.status),
       financing_enabled: this.config.CUSTOMER_FINANCING_ENABLED,
+      // Five-stage approval tracker shown to the customer (Submitted, Yet to be approved, Approved, Rejected, Failed).
+      tracker_stage: deriveTrackerStage(app.status as ApplicationState, this.config.CUSTOMER_FINANCING_ENABLED),
     };
   }
 
@@ -337,33 +339,37 @@ export class JourneyService {
     } catch { return false; }
   }
 
-  private async resolvePortalIdentity(req?: AuthedRequest): Promise<{ portalAccountId: string; customerId: string | null; ddCustomerRef: string | null } | null> {
-    const token = (req as any)?.cookies?.['araf_customer_session'];
+  /**
+   * The Pay with ARAF account signed in on this browser and the Dear & Daily identities linked to it. Dear & Daily
+   * sign-in links the identity to the portal account directly, so no BVN-verified customer record is needed.
+   */
+  private async resolvePortalIdentity(req?: AuthedRequest): Promise<{ portalAccountId: string; customerId: string | null; ddCustomerRefs: string[] } | null> {
+    const token = req?.cookies?.[CUSTOMER_PORTAL_COOKIE];
     if (typeof token !== 'string' || !token) return null;
-    const db = this.prisma as any;
-    const session = await db.customerPortalSession.findUnique({ where: { tokenHash: this.crypto.tokenHash(token) } });
-    if (!session || session.revokedAt || session.expiresAt.getTime() < Date.now()) return null;
-    const account = await db.customerPortalAccount.findUnique({ where: { id: session.loginAccountId }, select: { id: true, customerId: true } });
-    if (!account) return null;
-    let ddCustomerRef: string | null = null;
-    if (account.customerId) {
-      const rows = await this.prisma.$queryRaw<Array<{ subject: string }>>`SELECT "subject" FROM "customer_external_identities" WHERE "customerId" = ${account.customerId} AND "provider" = 'dear-daily' LIMIT 5`;
-      const row = rows[0];
-      if (row?.subject) ddCustomerRef = createHash('sha256').update('dd-customer:' + row.subject).digest('hex');
-    }
-    return { portalAccountId: account.id, customerId: account.customerId ?? null, ddCustomerRef };
+    const session = await this.prisma.customerPortalSession.findUnique({ where: { tokenHash: this.crypto.tokenHash(token) } });
+    if (!session || session.revokedAt || session.expiresAt.getTime() < Date.now() || !session.loginAccountId) return null;
+    const account = await this.prisma.customerPortalAccount.findUnique({ where: { id: session.loginAccountId }, select: { id: true, customerId: true, status: true } });
+    if (!account || account.status !== 'ACTIVE') return null;
+    const identities = await this.prisma.customerExternalIdentity.findMany({
+      where: { provider: DD_PROVIDER, OR: [{ portalAccountId: account.id }, ...(account.customerId ? [{ customerId: account.customerId }] : [])] },
+      select: { subject: true },
+      take: 10,
+    });
+    return { portalAccountId: account.id, customerId: account.customerId ?? null, ddCustomerRefs: identities.map((i) => ddCustomerReference(i.subject)) };
   }
 
+  /**
+   * A checkout created by Dear & Daily for a signed-in customer belongs to that customer only. The visitor must be
+   * signed in (through Dear & Daily) as the same customer; anyone else is refused before seeing anything.
+   */
   private async assertDdPortalIdentity(session: { customerReference: string | null; order?: { merchantOrderReference: string } | null }, req?: AuthedRequest, tokenCustomerRef?: string | null) {
     const dd = await this.isDdOriginated(session);
-    if (!dd) return; // explicit legacy/non-DD rule
+    if (!dd) return; // not a Dear & Daily checkout
     if (!session.customerReference) throw new AppError('FORBIDDEN', undefined, 'DD customer binding missing');
     if (tokenCustomerRef && tokenCustomerRef !== session.customerReference) throw new AppError('FORBIDDEN', undefined, 'DD handoff customer mismatch');
     const portal = await this.resolvePortalIdentity(req);
-    if (!portal || !portal.customerId) throw new AppError('UNAUTHENTICATED', undefined, 'Customer sign-in required');
-    if (!portal.ddCustomerRef) throw new AppError('FORBIDDEN', undefined, 'DD identity not linked');
-    if (portal.ddCustomerRef !== session.customerReference) throw new AppError('FORBIDDEN', undefined, 'DD customer identity mismatch');
-    if (tokenCustomerRef && portal.ddCustomerRef !== tokenCustomerRef) throw new AppError('FORBIDDEN', undefined, 'DD customer identity mismatch');
+    if (!portal) throw new AppError('SIGN_IN_REQUIRED');
+    if (!portal.ddCustomerRefs.includes(session.customerReference)) throw new AppError('CHECKOUT_OTHER_ACCOUNT');
     return portal;
   }
 

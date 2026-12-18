@@ -14,6 +14,17 @@ function sha256Of(value: string): string {
   return createHash('sha256').update(value).digest('hex');
 }
 
+/** Identity provider name for Dear & Daily sign-in (fixed here, never taken from the provider's response). */
+export const DD_PROVIDER = 'dear-daily';
+
+/**
+ * The reference Dear & Daily sends with a checkout: sha256("dd-customer:" + Dear & Daily user ID), as 64 hex
+ * characters. Both apps must compute it the same way; it never reveals the Dear & Daily user ID.
+ */
+export function ddCustomerReference(ddUserId: string): string {
+  return sha256Of(`dd-customer:${ddUserId}`);
+}
+
 /** Only the hash of a link token is stored. The raw token is never persisted. */
 export function linkTokenHash(token: string): string {
   return sha256Of(token);

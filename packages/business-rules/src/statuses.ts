@@ -189,3 +189,39 @@ export const FUNNEL_STAGES: Array<{ key: string; label: string; reachedAt: Appli
   { key: 'paid', label: 'Vendor paid', reachedAt: 'VENDOR_PAYMENT_CONFIRMED' },
   { key: 'delivered', label: 'Goods delivered', reachedAt: 'GOODS_DELIVERED' },
 ];
+
+// ---- Approval tracker (customer-facing, five stages) ---------------------------------------------------------
+
+export type TrackerStage = 'SUBMITTED' | 'PENDING_APPROVAL' | 'APPROVED' | 'REJECTED' | 'FAILED';
+
+/** The five stages shown to the customer, in display order. Approved, Rejected and Failed are alternative outcomes. */
+export const TRACKER_STAGES: ReadonlyArray<{ stage: TrackerStage; label: string }> = [
+  { stage: 'SUBMITTED', label: 'Submitted' },
+  { stage: 'PENDING_APPROVAL', label: 'Yet to be approved' },
+  { stage: 'APPROVED', label: 'Approved' },
+  { stage: 'REJECTED', label: 'Rejected' },
+  { stage: 'FAILED', label: 'Failed' },
+];
+
+const TRACKER_SUBMITTED: readonly ApplicationState[] = ['OFFER_ACCEPTED', 'ARAF_SUBMISSION_PENDING', 'ARAF_SUBMITTED'];
+const TRACKER_PENDING: readonly ApplicationState[] = ['ARAF_UNDER_REVIEW', 'ADDITIONAL_INFORMATION_REQUIRED'];
+const TRACKER_APPROVED: readonly ApplicationState[] = [
+  'FINANCING_APPROVED', 'DOCUMENTATION_PENDING', 'MANDATE_PENDING', 'BOOKING_PENDING', 'FINANCING_BOOKED', 'VENDOR_PAYMENT_PENDING',
+  'VENDOR_PAYMENT_CONFIRMED', 'RELEASE_AUTHORIZED', 'GOODS_DISPATCHED', 'GOODS_DELIVERED', 'COMPLETED',
+];
+
+/**
+ * Which tracker stage the customer is at. With financing switched off (the Dear & Daily demo: no BVN, no credit
+ * check, no ARAF), a checkout that reached Pay with ARAF is shown as Submitted and goes no further. Otherwise the
+ * stage follows the application: null while the customer is still completing the journey (or during an operations
+ * exception), so no stage is shown before there is something to track.
+ */
+export function deriveTrackerStage(state: ApplicationState, financingEnabled: boolean): TrackerStage | null {
+  if (state === 'DECLINED') return 'REJECTED';
+  if (state === 'CANCELLED' || state === 'EXPIRED') return 'FAILED';
+  if (TRACKER_APPROVED.includes(state)) return 'APPROVED';
+  if (TRACKER_PENDING.includes(state)) return 'PENDING_APPROVAL';
+  if (TRACKER_SUBMITTED.includes(state)) return 'SUBMITTED';
+  if (state === 'EXCEPTION') return null;
+  return financingEnabled ? null : 'SUBMITTED';
+}

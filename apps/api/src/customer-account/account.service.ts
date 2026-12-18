@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { Inject, Injectable } from '@nestjs/common';
 import type { Response } from 'express';
-import { maskEmail, maskPhone, randomBase62, randomToken, sha256Hex } from '@araf/security';
+import { DD_PROVIDER, maskEmail, maskPhone, randomBase62, randomToken, sha256Hex } from '@araf/security';
 import type { Environment, FinancingApplication } from '@araf/database';
 import { CONFIG, type AppConfig } from '../config';
 import { AppError } from '../common/errors';
@@ -697,7 +697,8 @@ export class AccountService {
       throw new AppError('UNAUTHENTICATED', undefined, 'Customer authentication failed.');
     }
 
-    const provider = identity.issuer || 'dear-daily';
+    // The provider name is fixed: identities are matched on ('dear-daily', subject), never on what the response claims.
+    const provider = DD_PROVIDER;
     const subject = typeof identity.subject === 'string' ? identity.subject : '';
     const email = typeof identity.email === 'string' ? identity.email.trim().toLowerCase() : '';
     const emailVerified = identity.email_verified === true;

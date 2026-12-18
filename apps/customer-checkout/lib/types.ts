@@ -9,6 +9,9 @@ export interface CustomerStatus {
   tone: 'neutral' | 'progress' | 'action' | 'success' | 'negative';
 }
 
+/** Approval tracker stages, in display order: Submitted, Yet to be approved, Approved, Rejected, Failed. */
+export type TrackerStage = 'SUBMITTED' | 'PENDING_APPROVAL' | 'APPROVED' | 'REJECTED' | 'FAILED';
+
 export interface Summary {
   session_id: string;
   application_reference: string;
@@ -29,6 +32,8 @@ export interface Summary {
   sandbox: boolean;
   identity_verified: boolean;
   financing_enabled: boolean;
+  /** Five-stage approval tracker; null while there is nothing to track yet. */
+  tracker_stage: TrackerStage | null;
 }
 
 export interface Offer {

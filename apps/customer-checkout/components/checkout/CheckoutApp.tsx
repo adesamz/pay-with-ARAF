@@ -12,6 +12,7 @@ import { StepRouter } from './StepRouter';
 import { ErrorNotice, MerchantLink, SecurityNote } from './ui';
 import { CancelApplication } from './steps/Cancel';
 import { initEmbed, isEmbedded, post } from '@/lib/embed';
+import { ApprovalTracker } from './ApprovalTracker';
 
 export type ReturnAction =
   | { kind: 'account-opening'; state: string | null }
@@ -38,6 +39,32 @@ function writeStored(id: string, token: string | null) {
     else sessionStorage.removeItem(storeKey(id));
   } catch {
     /* storage unavailable: memory only */
+  }
+}
+
+/**
+ * A Dear & Daily checkout belongs to the Dear & Daily customer who placed the order. When this browser is not yet
+ * signed in to Pay with ARAF as that customer, go straight through Dear & Daily sign-in and come back here: the
+ * customer is already signed in at Dear & Daily, so there is no sign-in or sign-up screen in between. Tried at most
+ * once per checkout every two minutes, so a refusal can never become a redirect loop.
+ */
+const ddKey = (id: string) => `araf_dd_signin_${id}`;
+function startDearDailySignIn(sessionId: string): boolean {
+  try {
+    const last = Number(sessionStorage.getItem(ddKey(sessionId)) ?? 0);
+    if (Date.now() - last < 120_000) return false;
+    sessionStorage.setItem(ddKey(sessionId), String(Date.now()));
+  } catch {
+    return false; // no storage: cannot guard against a loop, so do not redirect automatically
+  }
+  window.location.assign(`/api/customer/auth/dear-daily/start?return_to=${encodeURIComponent(`/c/${sessionId}`)}`);
+  return true;
+}
+function clearDearDailySignIn(sessionId: string) {
+  try {
+    sessionStorage.removeItem(ddKey(sessionId));
+  } catch {
+    /* ignore */
   }
 }
 
@@ -98,9 +125,12 @@ export function CheckoutApp({ sessionId, returnAction }: { sessionId: string; re
         }
         s = raw as Summary;
       } catch (e) {
+        const code = errorCode(e);
+        if ((code === 'SIGN_IN_REQUIRED' || code === 'CHECKOUT_OTHER_ACCOUNT') && !embedded && startDearDailySignIn(sessionId)) return;
         setPhase({ kind: 'error', error: e });
         return;
       }
+      clearDearDailySignIn(sessionId);
       setSummary(s);
       if (!s.financing_enabled) {
         setPhase({ kind: 'checkout-only' });
@@ -124,7 +154,7 @@ export function CheckoutApp({ sessionId, returnAction }: { sessionId: string; re
       }
       await openSession();
     })();
-  }, [api, base, openSession, sessionId, setToken]);
+  }, [api, base, embedded, openSession, sessionId, setToken]);
 
   const refresh = useCallback(async () => {
     try {
@@ -369,6 +399,10 @@ export function CheckoutApp({ sessionId, returnAction }: { sessionId: string; re
   );
 }
 
+/**
+ * Dear & Daily demo (financing switched off: no BVN, no credit check, no ARAF). The customer arrives signed in, sees
+ * the cart Dear & Daily sent, and the approval tracker at Submitted. Nothing is paid or approved here.
+ */
 function CheckoutOnlyScreen({ summary }: { summary: Summary }) {
   const returnUrl = safeHref(summary.return_url);
   const cancelUrl = safeHref(summary.cancel_url);
@@ -377,26 +411,39 @@ function CheckoutOnlyScreen({ summary }: { summary: Summary }) {
       <header className="border-b border-border bg-surface">
         <div className="mx-auto flex h-16 max-w-5xl items-center px-4 sm:px-6"><Logo /></div>
       </header>
-      <main className="mx-auto max-w-3xl space-y-5 px-4 py-8 sm:px-6">
+      <main id="main" className="mx-auto max-w-3xl space-y-5 px-4 py-8 sm:px-6">
         <section className="rounded-lg border border-border bg-surface p-5 sm:p-7">
-          <p className="text-sm font-medium text-gold-strong">Dear & Daily · Order {summary.merchant_order_reference}</p>
-          <h1 className="mt-2 text-2xl font-semibold text-fg">Your order is ready for Pay with ARAF</h1>
-          <p className="mt-2 text-sm leading-6 text-muted">This checkout connection is being prepared. The financing application is not enabled in this sandbox yet, so no BVN is requested, no credit decision is made, and no payment or settlement is confirmed here.</p>
-          <div className="mt-5 rounded-md border border-gold-strong/30 bg-gold-soft/30 p-4 text-sm text-fg">
-            Checkout status: <strong>Pending</strong> · Financing status: <strong>Not started</strong>
+          <p className="text-sm font-medium text-gold-strong">{summary.partner.name} · Order {summary.merchant_order_reference}</p>
+          <h1 className="mt-2 text-2xl font-semibold text-fg">Your order has been submitted</h1>
+          <p className="mt-2 text-sm leading-6 text-muted">We received your cart from {summary.partner.name}. Your application is not yet approved; this page shows where it is.</p>
+          <div className="mt-5">
+            <ApprovalTracker current={summary.tracker_stage} />
           </div>
-          <div className="mt-6 rounded-md border border-border bg-surface-2 p-4 text-sm">
-            <dl className="space-y-3">
-              <div className="flex justify-between gap-4"><dt className="text-muted">Merchant</dt><dd className="font-medium text-fg">Dear &amp; Daily</dd></div>
-              <div className="flex justify-between gap-4"><dt className="text-muted">Order reference</dt><dd className="font-mono text-fg">{summary.merchant_order_reference}</dd></div>
-              <div className="flex justify-between gap-4"><dt className="text-muted">Currency</dt><dd className="font-medium text-fg">NGN</dd></div>
-              <div className="flex justify-between gap-4 border-t border-border pt-3 text-base font-semibold"><dt className="text-fg">Amount to pay</dt><dd className="tabular-nums text-fg">{formatNaira(summary.amount)}</dd></div>
-            </dl>
-          </div>
-          <p className="mt-3 text-xs text-muted">No deposit or upfront payment is being requested. Your Dear & Daily order remains unpaid until the approved financing and settlement flow is connected.</p>
-          <div className="mt-6 flex flex-wrap gap-3">
-            {(returnUrl || cancelUrl) && <a className="inline-flex min-h-11 items-center justify-center rounded-md bg-gold px-5 font-semibold text-fg" href={returnUrl ?? cancelUrl!}>Return to Dear & Daily</a>}
-            <span className="inline-flex min-h-11 items-center text-sm text-muted">Checkout reference: <code className="ml-2 font-mono">{summary.session_id}</code></span>
+        </section>
+
+        <section className="rounded-lg border border-border bg-surface p-5 sm:p-7" aria-labelledby="cart-heading">
+          <h2 id="cart-heading" className="text-base font-semibold text-fg">Your cart</h2>
+          <ul className="mt-4 divide-y divide-border text-sm">
+            {summary.items.map((item, i) => (
+              <li key={`${item.name}-${i}`} className="flex justify-between gap-4 py-3">
+                <span className="text-fg">
+                  {item.name} <span className="text-muted">× {item.quantity}</span>
+                </span>
+                <span className="tabular-nums text-fg">{formatNaira(item.line_amount)}</span>
+              </li>
+            ))}
+          </ul>
+          <dl className="mt-2 space-y-2 border-t border-border pt-3 text-sm">
+            <div className="flex justify-between gap-4"><dt className="text-muted">Order reference</dt><dd className="font-mono text-fg">{summary.merchant_order_reference}</dd></div>
+            <div className="flex justify-between gap-4 text-base font-semibold"><dt className="text-fg">Total</dt><dd className="tabular-nums text-fg">{formatNaira(summary.amount)}</dd></div>
+          </dl>
+          <div className="mt-6 flex flex-wrap items-center gap-3">
+            {(returnUrl || cancelUrl) && (
+              <a className="inline-flex min-h-11 items-center justify-center rounded-md bg-gold px-5 font-semibold text-fg" href={returnUrl ?? cancelUrl!}>
+                Back to {summary.partner.name}
+              </a>
+            )}
+            <span className="text-xs text-muted">Reference: <code className="font-mono">{summary.application_reference}</code></span>
           </div>
         </section>
       </main>
