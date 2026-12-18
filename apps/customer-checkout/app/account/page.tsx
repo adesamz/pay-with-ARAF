@@ -1,15 +1,12 @@
 'use client';
 
-import { portalErrorMessage, sendEmailCode, verifyEmailCode } from '@/lib/portal-session';
-
-import { Suspense, useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
-import { useSearchParams } from 'next/navigation';
-import { Alert, ApiError, Badge, Button, Field, Input, Logo, OtpInput, Skeleton, ThemeToggle, createApiClient, formatDate, formatDateTime, formatNaira } from '@araf/ui';
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { Alert, ApiError, Badge, Button, Logo, Skeleton, ThemeToggle, createApiClient, formatDate, formatDateTime, formatNaira } from '@araf/ui';
 
 /**
  * ARAF customer dashboard: the permanent, customer-facing home of every registered ARAF customer, whichever merchant
  * brought them here. It only ever shows what the API returns for the signed-in customer; it never computes or estimates
- * balances. Portal sign-in is Google or email OTP. BVN is requested only in the financing KYC journey.
+ * balances. Portal sign-in uses verified Dear & Daily SSO. BVN is requested only in the financing KYC journey.
  */
 
 type Tab = 'home' | 'applications' | 'financing' | 'purchases' | 'documents' | 'profile' | 'support';
@@ -113,12 +110,17 @@ function Account() {
     }
   }, [api]);
 
-  useEffect(() => { void load(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    const match = document.cookie.match(/(?:^|;\\s*)araf_customer_csrf=([^;]+)/);
+    if (match?.[1]) csrf.current = decodeURIComponent(match[1]);
+    void load();
+  }, [load]);
 
-  const signedIn = (token: string) => { csrf.current = token; void load(); };
   const signOut = async () => {
     try { await api.post('/api/customer/auth/logout', {}); } catch { /* session already gone */ }
-    csrf.current = null; setProfile(null); setState('signin');
+    csrf.current = null;
+    document.cookie = 'araf_customer_csrf=; Max-Age=0; Path=/; SameSite=Lax';
+    setProfile(null); setState('signin');
   };
 
   return (
@@ -134,7 +136,7 @@ function Account() {
       {state === 'loading' && <Skeleton className="h-48 w-full" />}
       {state === 'signin' && (DD_DEMO
         ? <Card title="Sign in with your Dear & Daily account"><p className="text-sm text-muted">This demo uses your existing Dear &amp; Daily customer session. Sign in there first, then return to this dashboard.</p><a className="mt-3 inline-flex min-h-[44px] items-center font-medium text-gold-strong underline" href="http://localhost:3000/login">Go to Dear &amp; Daily sign in</a></Card>
-        : <SignIn api={api} onDone={signedIn} initialError={error} />)}
+        : <SignIn initialError={error} />)}
       {state === 'ready' && profile && (
         <>
           {DD_DEMO && <div className="mb-4"><DemoBanner /></div>}
@@ -177,109 +179,43 @@ function Loading({ data, err, children }: { data: unknown; err: unknown; childre
   return <>{children}</>;
 }
 
-function SignIn({ api, onDone, initialError }: { api: Api; onDone: (csrf: string) => void; initialError: unknown }) {
-  const params = useSearchParams();
-  const [mode, setMode] = useState<'signin' | 'register'>('signin');
-  const [email, setEmail] = useState('');
-  const [fullName, setFullName] = useState('');
-  const [phone, setPhone] = useState('');
-  const [code, setCode] = useState('');
-  const [sent, setSent] = useState(false);
-  const [resendIn, setResendIn] = useState(0);
+function SignIn({ initialError }: { initialError: unknown }) {
   const [busy, setBusy] = useState(false);
-  const [googleEnabled, setGoogleEnabled] = useState(false);
-  const [emailOtpEnabled, setEmailOtpEnabled] = useState(false);
-  const [acceptTerms, setAcceptTerms] = useState(false);
   const [err, setErr] = useState<unknown>(initialError);
+
   useEffect(() => {
-    api.get<{ google_enabled: boolean; email_otp_enabled: boolean }>('/api/customer/auth/methods')
-      .then((r) => { setGoogleEnabled(r.google_enabled); setEmailOtpEnabled(r.email_otp_enabled); })
-      .catch(() => { setGoogleEnabled(false); setEmailOtpEnabled(false); });
-    if (params.get('auth') === 'failed') setErr(new Error('Google sign-in did not complete. Please try again or use email.'));
-  }, [api, params]);
-  useEffect(() => {
-    if (resendIn <= 0) return;
-    const timer = window.setTimeout(() => setResendIn((n) => Math.max(0, n - 1)), 1000);
-    return () => window.clearTimeout(timer);
-  }, [resendIn]);
-  const request = async (e?: FormEvent) => {
-    e?.preventDefault();
-    if (!email.trim()) { setErr(new Error('Enter your email address.')); return; }
-    if (mode === 'register' && !acceptTerms) { setErr(new Error('Please accept the Terms of Service and Privacy Notice.')); return; }
-    if (mode === 'register' && fullName.trim().length < 2) { setErr(new Error('Enter your full name.')); return; }
-    if (phone && !/^\+234\d{10}$/.test(phone)) { setErr(new Error('Use the +234 country code for your phone number.')); return; }
-    setBusy(true); setErr(null);
-    try {
-      await sendEmailCode(email, mode === 'register' ? { fullName: fullName.trim(), phone: phone || undefined, acceptTerms } : {});
-      setSent(true);
-      setResendIn(60);
-    } catch (x) { setErr(x); } finally { setBusy(false); }
+    const code = new URLSearchParams(window.location.search).get('error');
+    if (code) {
+      const message = code === 'dd_sso_not_configured'
+        ? 'Dear & Daily sign-in is not configured for this environment.'
+        : code === 'link_required'
+          ? 'This email is already attached to an ARAF account. Account linking must be completed securely before sign-in.'
+          : 'Dear & Daily sign-in could not be completed. Please try again.';
+      setErr(new Error(message));
+    }
+  }, []);
+
+  const continueWithDearDaily = () => {
+    setBusy(true);
+    setErr(null);
+    window.location.assign('/api/customer/auth/dear-daily/start?return_to=%2Faccount');
   };
-  const verify = async (value: string) => {
-    setBusy(true); setErr(null);
-    try {
-      const r = await verifyEmailCode(email, value, mode === 'register' ? { fullName: fullName.trim(), phone: phone || undefined, acceptTerms } : {});
-      setEmail('');
-      setCode('');
-      onDone(r.csrf_token);
-    } catch (x) { setErr(x); setCode(''); } finally { setBusy(false); }
-  };
-  const google = async () => {
-    if (mode === 'register' && !acceptTerms) { setErr(new Error('Please accept the Terms of Service and Privacy Notice to create an account.')); return; }
-    setBusy(true); setErr(null);
-    try {
-      const registering = mode === 'register';
-      const r = await api.post<{ authorization_url: string }>('/api/customer/auth/google/start', { accept_terms: registering && acceptTerms, accept_privacy: registering && acceptTerms });
-      window.location.assign(r.authorization_url);
-    } catch (x) { setErr(x); setBusy(false); }
-  };
+
   return (
-    <Card title={mode === 'register' ? 'Create your Pay with ARAF account' : 'Sign in to your Pay with ARAF account'}>
-      {!sent ? (
-        <form onSubmit={request} className="space-y-4" noValidate>
-          <Button type="button" size="lg" block variant="secondary" disabled={busy} onClick={() => { window.location.assign('/api/customer/auth/dear-daily/start?return_to=' + encodeURIComponent(window.location.origin + '/account')); }}>Continue with Dear &amp; Daily</Button>
-          {googleEnabled && <Button type="button" size="lg" block variant="secondary" disabled={busy} onClick={() => void google()}>Continue with Google</Button>}
-          {googleEnabled && emailOtpEnabled && <p className="text-center text-xs text-muted">or continue with email</p>}
-          {!googleEnabled && !emailOtpEnabled && <Alert tone="warning" title="Sign-in is temporarily unavailable">Please try again later or contact support.</Alert>}
-          {mode === 'register' && (
-            <Field label="Full name" required>
-              {({ id, describedBy }) => <Input id={id} autoComplete="name" aria-describedby={describedBy} value={fullName} onChange={(e) => setFullName(e.target.value)} />}
-            </Field>
-          )}
-          {emailOtpEnabled && (
-            <Field label="Email address" required>
-              {({ id, describedBy }) => <Input id={id} type="email" autoComplete="email" aria-describedby={describedBy} value={email} onChange={(e) => setEmail(e.target.value)} />}
-            </Field>
-          )}
-          {mode === 'register' && (
-            <Field label="Phone number (optional)" hint="Use +234 country code if provided.">
-              {({ id, describedBy }) => <Input id={id} type="tel" inputMode="tel" autoComplete="tel" placeholder="+2348012345678" aria-describedby={describedBy} value={phone} onChange={(e) => setPhone(e.target.value.replace(/[^\d+]/g, ''))} />}
-            </Field>
-          )}
-          {mode === 'register' && (
-            <label className="flex items-start gap-2 text-sm text-muted">
-              <input type="checkbox" className="mt-1 accent-gold" checked={acceptTerms} onChange={(e) => setAcceptTerms(e.target.checked)} />
-              <span>I agree to the <a href="/terms" className="underline">Terms of Service</a> and acknowledge the <a href="/privacy" className="underline">Privacy Notice</a>.</span>
-            </label>
-          )}
-          {err ? <Alert tone="danger" title="Check your details">{portalErrorMessage(err)}</Alert> : null}
-          {emailOtpEnabled && <Button type="submit" size="lg" block loading={busy} disabled={!email}>{mode === 'register' ? 'Create account with email code' : 'Send email sign-in code'}</Button>}
-          {mode === 'signin'
-            ? <p className="text-center text-sm text-muted">New to ARAF? <button type="button" className="font-medium text-gold-strong underline" onClick={() => { setMode('register'); setErr(null); }}>Create an account</button></p>
-            : <p className="text-center text-sm text-muted">Already registered? <button type="button" className="font-medium text-gold-strong underline" onClick={() => { setMode('signin'); setErr(null); }}>Sign in</button></p>}
-        </form>
-      ) : (
-        <div className="space-y-4">
-          <p className="text-sm text-muted">If this email can be used for Pay with ARAF, a 6-digit code has been sent to <span className="font-medium text-fg">{email}</span>. It expires in 5 minutes.</p>
-          <OtpInput value={code} onChange={(v) => { setCode(v); if (v.length === 6 && !busy) void verify(v); }} disabled={busy} label="6-digit sign-in code" />
-          {err ? <Alert tone="danger" title="We couldn’t verify that code">That code is not correct. Check the code and try again.</Alert> : null}
-          <Button variant="ghost" disabled={busy || resendIn > 0} onClick={() => void request()}>
-            {resendIn > 0 ? `Resend code in ${resendIn}s` : 'Resend code'}
-          </Button>
-          <Button variant="ghost" onClick={() => { setSent(false); setCode(''); setResendIn(0); setErr(null); }}>Use a different email</Button>
-        </div>
-      )}
-      <p className="mt-4 text-xs text-muted">BVN is used only for identity checks when you apply for financing, never to sign in.</p>
+    <Card title="Sign in with Dear &amp; Daily">
+      <div className="space-y-4">
+        <p className="text-sm text-muted">
+          Use the same email address and password you already use on Dear &amp; Daily. We’ll verify your account there
+          and securely sign you in to Pay with ARAF.
+        </p>
+        {err ? <Alert tone="danger" title="Sign-in could not be completed">Please try again. If the problem continues, contact support.</Alert> : null}
+        <Button type="button" size="lg" block loading={busy} disabled={busy} onClick={continueWithDearDaily}>
+          Continue with Dear &amp; Daily
+        </Button>
+        <p className="text-center text-xs text-muted">
+          Your Dear &amp; Daily password is never shared with or stored by Pay with ARAF.
+        </p>
+      </div>
     </Card>
   );
 }
@@ -444,7 +380,7 @@ function ProfileTab({ profile }: { profile: Profile }) {
         {profile.altbank_accounts.length ? <ul className="space-y-1 text-sm text-muted">{profile.altbank_accounts.map((a) => <li key={a.account_number}>{a.account_name} · <span className="font-mono">{a.account_number}</span> · {a.product}</li>)}</ul> : <Empty>No verified Alternative Bank account linked yet. You’ll be guided to verify or open one when an application needs it.</Empty>}
       </Card>
       <Card title="Security">
-        <p className="text-sm text-muted">Sign in with Google or a one-time code sent to your email. BVN is used only for identity checks when you apply for financing. Never share a sign-in code with anyone.</p>
+        <p className="text-sm text-muted">Sign in with your existing Dear & Daily email address and password. Pay with ARAF verifies your identity through Dear & Daily and never stores your Dear & Daily password. BVN is used only for identity checks when you apply for financing.</p>
       </Card>
     </div>
   );
