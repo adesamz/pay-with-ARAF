@@ -198,7 +198,7 @@ export class JourneyService {
     const { session, app } = await this.appBySession(sessionId);
     // A linked checkout reveals nothing (not even the order reference) to a visitor without its browser session.
     const cookieMatches = await this.cookieMatches(app.id, req);
-    if (summaryVisibility({ linked: !!session.customerReference, cookieMatchesSession: cookieMatches }) === 'generic') {
+    if (summaryVisibility({ linked: !!(session.customerReference && session.linkTokenHash), cookieMatchesSession: cookieMatches }) === 'generic') {
       return { status: 'SIGN_IN_REQUIRED' as const };
     }
     const pre = await this.prefillFor(session.id);
@@ -297,7 +297,7 @@ export class JourneyService {
     // revoke it, and a linked checkout cannot be opened without a consumed link (see link()).
     const cookieMatches = await this.cookieMatches(app.id, req);
     const activeSessionExists = (await this.prisma.customerSession.count({ where: { applicationId: app.id, revokedAt: null, expiresAt: { gt: new Date() } } })) > 0;
-    const decision = decideOpen({ linked: !!session.customerReference, cookieMatchesSession: cookieMatches, activeSessionExists });
+    const decision = decideOpen({ linked: !!(session.customerReference && session.linkTokenHash), cookieMatchesSession: cookieMatches, activeSessionExists });
     if (decision === 'sign_in_required') throw new AppError('SIGN_IN_REQUIRED');
     if (decision === 'session_in_use') throw new AppError('SESSION_IN_USE');
     await this.rateLimit.hit(`cx-open:${req.ip}`, 60, 300);
