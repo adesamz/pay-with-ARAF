@@ -38,8 +38,8 @@ export class CheckoutService {
   async createSession(api: ApiContext, body: unknown, actor: Actor) {
     const input = createCheckoutSessionSchema.parse(body);
     const linkFields = [input.customer_reference, input.customer_link_token_hash];
-    if (linkFields.some(Boolean) && !linkFields.every(Boolean)) {
-      throw new AppError('VALIDATION_FAILED', undefined, 'customer_reference and customer_link_token_hash must be sent together');
+    if (input.customer_link_token_hash && !input.customer_reference) {
+      throw new AppError('VALIDATION_FAILED', undefined, 'customer_reference is required when customer_link_token_hash is provided');
     }
     if (this.config.CHECKOUT_CUSTOMER_LINK_REQUIRED && !linkFields.every(Boolean)) {
       throw new AppError('VALIDATION_FAILED', undefined, 'customer_reference and customer_link_token_hash are required');
