@@ -59,15 +59,16 @@ export function decideLinkConsumption(state: LinkState, attempt: LinkAttempt): {
   return { ok: true };
 }
 
-export type OpenDecision = 'allow' | 'sign_in_required' | 'session_in_use';
+export type OpenDecision = 'allow' | 'sign_in_required';
 
 /**
- * Opening a checkout issues a browser session. Only the holder of that browser session may re-open it.
- * An unauthenticated visitor must never revoke another visitor's active session.
+ * Opening a checkout issues a NEW, unverified browser session. It never revokes another browser's session, so a
+ * visitor who only has the link (Mr B) cannot lock out the customer (Mr A). The new session can do nothing until it
+ * passes the customer's one-time code; only then are the application's other sessions closed (see JourneyService).
+ * A linked checkout additionally needs the browser that consumed its link.
  */
-export function decideOpen(input: { linked: boolean; cookieMatchesSession: boolean; activeSessionExists: boolean }): OpenDecision {
+export function decideOpen(input: { linked: boolean; cookieMatchesSession: boolean }): OpenDecision {
   if (input.linked && !input.cookieMatchesSession) return 'sign_in_required';
-  if (!input.linked && input.activeSessionExists && !input.cookieMatchesSession) return 'session_in_use';
   return 'allow';
 }
 

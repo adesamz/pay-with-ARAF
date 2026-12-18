@@ -481,6 +481,7 @@ model Customer {
   acquisition       CustomerAcquisition?
   merchantLinks     CustomerMerchantRelationship[]
   portalAccount     CustomerPortalAccount?
+  externalIdentities CustomerExternalIdentity[]
 
   @@unique([environment, bvnHash])
   @@map("customers")

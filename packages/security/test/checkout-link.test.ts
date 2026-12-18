@@ -72,21 +72,16 @@ describe('checkout link tokens', () => {
 
 describe('opening a checkout', () => {
   it('a linked session without the matching browser session requires sign-in', () => {
-    expect(decideOpen({ linked: true, cookieMatchesSession: false, activeSessionExists: false })).toBe('sign_in_required');
-    expect(decideOpen({ linked: true, cookieMatchesSession: false, activeSessionExists: true })).toBe('sign_in_required');
+    expect(decideOpen({ linked: true, cookieMatchesSession: false })).toBe('sign_in_required');
   });
 
-  it('an unauthenticated visitor cannot revoke another active session (Mr B vs Mr A)', () => {
-    expect(decideOpen({ linked: false, cookieMatchesSession: false, activeSessionExists: true })).toBe('session_in_use');
+  it('the holder of the browser session may re-open it', () => {
+    expect(decideOpen({ linked: false, cookieMatchesSession: true })).toBe('allow');
+    expect(decideOpen({ linked: true, cookieMatchesSession: true })).toBe('allow');
   });
 
-  it('the holder of the active browser session may re-open it', () => {
-    expect(decideOpen({ linked: false, cookieMatchesSession: true, activeSessionExists: true })).toBe('allow');
-    expect(decideOpen({ linked: true, cookieMatchesSession: true, activeSessionExists: true })).toBe('allow');
-  });
-
-  it('a first open with no active session is allowed for unlinked sessions only', () => {
-    expect(decideOpen({ linked: false, cookieMatchesSession: false, activeSessionExists: false })).toBe('allow');
+  it('a returning customer in a new browser may open an unlinked checkout (a new, unverified session)', () => {
+    expect(decideOpen({ linked: false, cookieMatchesSession: false })).toBe('allow');
   });
 });
 

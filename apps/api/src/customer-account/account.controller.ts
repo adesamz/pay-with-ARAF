@@ -22,35 +22,7 @@ export class CustomerAccountController {
     return req.customerPortal!.customerId;
   }
 
-  // ---- Customer portal authentication (shared Supabase Auth; BVN is not a login identifier) ------------------
-
-  @Post('auth/supabase/exchange')
-  @HttpCode(200)
-  @Public()
-  exchangeSupabaseAuth(@Body() body: unknown, @Ctx() req: AuthedRequest, @Res({ passthrough: true }) res: Response) {
-    const input = z.object({
-      full_name: z.string().trim().min(2).max(160).optional(),
-      phone: z.string().regex(/^\+234\d{10}$/).optional(),
-      accept_terms: z.boolean().optional(),
-      accept_privacy: z.boolean().optional(),
-    }).strict().parse(body);
-    const authorization = req.headers.authorization;
-    const accessToken = authorization?.startsWith('Bearer ') ? authorization.slice(7).trim() : '';
-    if (!accessToken) throw new AppError('CUSTOMER_AUTH_FAILED');
-    return this.accounts.exchangeSupabaseIdentity({
-      accessToken,
-      fullName: input.full_name,
-      phone: input.phone,
-      acceptTerms: input.accept_terms,
-      acceptPrivacy: input.accept_privacy,
-    }, res, req);
-  }
-
-  @Get('auth/methods')
-  @Public()
-  authMethods() {
-    return { google_enabled: this.accounts.googleOAuthEnabled(), email_otp_enabled: this.accounts.emailOtpEnabled() };
-  }
+  // ---- Customer portal authentication: Dear & Daily sign-in only (auth/dear-daily/exchange) ------------------
 
   @Post('auth/logout')
   @HttpCode(200)

@@ -60,9 +60,9 @@ export function deriveCustomerStatus(state: ApplicationState): CustomerStatus {
     case 'ARAF_SUBMISSION_PENDING':
       return C('SUBMIT', 'Submitting application', 'We are submitting your application for review. It is not yet approved.', 'progress');
     case 'ARAF_SUBMITTED':
-      return C('TRACK', 'Awaiting Approval', 'Your application has been submitted and is awaiting approval.', 'progress');
+      return C('TRACK', 'Awaiting Approval', 'Your application has been submitted and is awaiting approval. It is not yet approved.', 'progress');
     case 'ARAF_UNDER_REVIEW':
-      return C('TRACK', 'Under Review', 'Your application is under review. We will notify you when there is a decision.', 'progress');
+      return C('TRACK', 'Under Review', 'Your application is under review. It is not yet approved; we will notify you when there is a decision.', 'progress');
     case 'ADDITIONAL_INFORMATION_REQUIRED':
       return C('TRACK', 'Additional information required', 'We need a little more information to finish checking your application.', 'action');
     case 'FINANCING_APPROVED':
@@ -85,7 +85,7 @@ export function deriveCustomerStatus(state: ApplicationState): CustomerStatus {
     case 'COMPLETED':
       return C('TRACK', 'Delivered', 'Your item has been delivered. Repayments follow your agreed schedule.', 'success');
     case 'DECLINED':
-      return C('TRACK', 'Rejected', 'This financing application was not approved.', 'negative');
+      return C('TRACK', 'Rejected', 'We are unable to offer financing for this purchase.', 'negative');
     case 'CANCELLED':
       return C('TRACK', 'Cancelled', 'This financing application has been cancelled.', 'negative');
     case 'EXPIRED':

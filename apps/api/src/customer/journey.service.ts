@@ -297,19 +297,17 @@ export class JourneyService {
     if (['SUPERSEDED'].includes(session.status) || (originating && (session.expiresAt.getTime() < Date.now() || ['EXPIRED', 'CANCELLED'].includes(session.status)))) {
       throw new AppError('CHECKOUT_EXPIRED');
     }
-    // Opening issues a browser session. A visitor without this application's active session may never
-    // revoke it, and a linked checkout cannot be opened without a consumed link (see link()).
+    // Opening issues a NEW, unverified browser session and never revokes another one, so a visitor with only the
+    // link cannot lock the customer out. Other sessions are closed only after this one passes the one-time code
+    // (closeOtherSessions). A linked checkout cannot be opened without the browser that consumed its link.
     const cookieMatches = await this.cookieMatches(app.id, req);
-    const activeSessionExists = (await this.prisma.customerSession.count({ where: { applicationId: app.id, revokedAt: null, expiresAt: { gt: new Date() } } })) > 0;
-    const decision = decideOpen({ linked: !!(session.customerReference && session.linkTokenHash), cookieMatchesSession: cookieMatches, activeSessionExists });
-    if (decision === 'sign_in_required') throw new AppError('SIGN_IN_REQUIRED');
-    if (decision === 'session_in_use') throw new AppError('SESSION_IN_USE');
+    if (decideOpen({ linked: !!(session.customerReference && session.linkTokenHash), cookieMatchesSession: cookieMatches }) === 'sign_in_required') {
+      throw new AppError('SIGN_IN_REQUIRED');
+    }
     await this.rateLimit.hit(`cx-open:${req.ip}`, 60, 300);
     const token = randomToken('', 48);
     const csrf = randomToken('', 32);
     await this.prisma.$transaction(async (tx) => {
-      // One active browser session per application; opening elsewhere requires OTP re-verification.
-      await tx.customerSession.updateMany({ where: { applicationId: app.id, revokedAt: null }, data: { revokedAt: new Date() } });
       await tx.customerSession.create({
         data: { applicationId: app.id, tokenHash: this.crypto.tokenHash(token), csrfTokenHash: this.crypto.tokenHash(csrf), expiresAt: new Date(Date.now() + 24 * 3600_000) },
       });
@@ -322,6 +320,11 @@ export class JourneyService {
     // per-session header token, not SameSite. Local HTTP development keeps SameSite=Lax.
     res.cookie(CUSTOMER_COOKIE, token, this.config.COOKIE_SECURE ? { httpOnly: true, secure: true, sameSite: 'none', partitioned: true, path: '/', maxAge: 24 * 3600_000 } : { httpOnly: true, secure: false, sameSite: 'lax', path: '/', maxAge: 24 * 3600_000 });
     return { csrf_token: csrf, identity_verified: !['CREATED', 'IDENTITY_PENDING'].includes(app.status) };
+  }
+
+  /** One verified browser per application: once a session passes the one-time code, every other session is closed. */
+  private async closeOtherSessions(tx: Tx, applicationId: string, keepSessionId: string) {
+    await tx.customerSession.updateMany({ where: { applicationId, revokedAt: null, id: { not: keepSessionId } }, data: { revokedAt: new Date() } });
   }
 
   private async isDdOriginated(session: { customerReference: string | null; order?: { merchantOrderReference: string } | null }, orderRef?: string): Promise<boolean> {
@@ -555,6 +558,7 @@ export class JourneyService {
       });
       await tx.identityVerification.update({ where: { id: verification.id }, data: { status: 'VERIFIED', verifiedAt: new Date() } });
       await tx.customerSession.update({ where: { id: req.customer!.sessionId }, data: { authenticated: true, lastActivityAt: new Date() } });
+      await this.closeOtherSessions(tx, applicationId, req.customer!.sessionId);
       req.customer!.authenticated = true;
       await this.state.transitionApplication(tx, locked, 'IDENTITY_VERIFIED', req.actor, { data: { customerId: customer.id } });
       locked.customerId = customer.id;
@@ -589,7 +593,10 @@ export class JourneyService {
     const app = await this.prisma.financingApplication.findUniqueOrThrow({ where: { id: applicationId } });
     await this.rateLimit.hit(`otp-verify:${applicationId}`, 20, 900);
     await this.consumeOtp(app, 'RESUME', code, req);
-    await this.prisma.customerSession.update({ where: { id: req.customer!.sessionId }, data: { authenticated: true, lastActivityAt: new Date() } });
+    await this.prisma.$transaction(async (tx) => {
+      await tx.customerSession.update({ where: { id: req.customer!.sessionId }, data: { authenticated: true, lastActivityAt: new Date() } });
+      await this.closeOtherSessions(tx, applicationId, req.customer!.sessionId);
+    });
     req.customer!.authenticated = true;
     await this.audit.record(req.actor, { action: 'customer.resumed', resourceType: 'APPLICATION', resourceId: applicationId });
     return this.view(applicationId, req);
