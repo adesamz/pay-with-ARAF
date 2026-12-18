@@ -470,6 +470,16 @@ export class EligibilityService {
         const identityRows = await tx.$queryRaw<Array<{ subject: string }>>`SELECT "subject" FROM "customer_external_identities" WHERE "customerId" = ${app.customerId} AND "provider" = 'dear-daily' LIMIT 5`;
         const matched = identityRows.some((r) => createHash('sha256').update('dd-customer:' + r.subject).digest('hex') === ddHandoff.claims.customer_ref);
         if (!matched) throw new AppError('FORBIDDEN', undefined, 'DD customer identity mismatch');
+        // Verify authenticated portal session belongs to same customer and same DD identity.
+        const portalToken = (req as any)?.cookies?.['araf_customer_session'];
+        if (typeof portalToken !== 'string' || !portalToken) throw new AppError('UNAUTHENTICATED', undefined, 'Customer sign-in required');
+        const portalSession = await (tx as any).customerPortalSession.findUnique({ where: { tokenHash: this.crypto.tokenHash(portalToken) } });
+        if (!portalSession || portalSession.revokedAt || portalSession.expiresAt.getTime() < Date.now()) throw new AppError('UNAUTHENTICATED', undefined, 'Customer sign-in required');
+        const portalAccount = await (tx as any).customerPortalAccount.findUnique({ where: { id: portalSession.loginAccountId }, select: { id: true, customerId: true } });
+        if (!portalAccount?.customerId || portalAccount.customerId !== app.customerId) throw new AppError('FORBIDDEN', undefined, 'DD customer identity mismatch');
+        const portalIdentityRows = await tx.$queryRaw<Array<{ subject: string }>>`SELECT "subject" FROM "customer_external_identities" WHERE "customerId" = ${portalAccount.customerId} AND "provider" = 'dear-daily' LIMIT 5`;
+        const portalMatched = portalIdentityRows.some((r) => createHash('sha256').update('dd-customer:' + r.subject).digest('hex') === ddHandoff.claims.customer_ref);
+        if (!portalMatched) throw new AppError('FORBIDDEN', undefined, 'DD customer identity mismatch');
         const now = new Date();
         await tx.$executeRaw`INSERT INTO "dd_purchase_handoff_tokens" ("id","transactionId","orderReference","merchantId","amountKobo","currency","tokenHash","expiresAt","consumedAt","createdAt") VALUES (${'ddht_' + ddHandoff.tokenHash.slice(0, 24)}, ${ddHandoff.claims.transaction_id}, ${ddHandoff.claims.order_reference}, ${ddHandoff.claims.merchant_id}, ${ddHandoff.claims.amount_kobo}, ${ddHandoff.claims.currency}, ${ddHandoff.tokenHash}, ${new Date(ddHandoff.claims.exp * 1000)}, ${now}, ${now}) ON CONFLICT ("tokenHash") DO NOTHING`;
         const rows = await tx.$queryRaw<Array<{ consumedAt: Date | null }>>`SELECT "consumedAt" FROM "dd_purchase_handoff_tokens" WHERE "tokenHash" = ${ddHandoff.tokenHash} LIMIT 1`;

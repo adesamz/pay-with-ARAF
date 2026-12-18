@@ -196,6 +196,8 @@ export class JourneyService {
 
   async summary(sessionId: string, req?: AuthedRequest) {
     const { session, app } = await this.appBySession(sessionId);
+    // DD-originated purchases require authenticated portal identity bound to the same DD customer.
+    await this.assertDdPortalIdentity(session as any, req, null);
     // A linked checkout reveals nothing (not even the order reference) to a visitor without its browser session.
     const cookieMatches = await this.cookieMatches(app.id, req);
     if (summaryVisibility({ linked: !!(session.customerReference && session.linkTokenHash), cookieMatchesSession: cookieMatches }) === 'generic') {
@@ -286,6 +288,8 @@ export class JourneyService {
   /** Start (or restart) the hosted-checkout browser session. */
   async open(sessionId: string, req: AuthedRequest, res: Response) {
     const { session, app } = await this.appBySession(sessionId);
+    // DD-originated purchases require authenticated portal identity bound to the same DD customer.
+    await this.assertDdPortalIdentity(session as any, req, null);
     // Checkout expiry only limits the origination window. Once an offer has been accepted, the
     // customer must always be able to return (with OTP re-authentication) to track and act.
     const { EXPIRABLE_APPLICATION_STATES } = await import('@araf/business-rules');
@@ -318,6 +322,46 @@ export class JourneyService {
     // per-session header token, not SameSite. Local HTTP development keeps SameSite=Lax.
     res.cookie(CUSTOMER_COOKIE, token, this.config.COOKIE_SECURE ? { httpOnly: true, secure: true, sameSite: 'none', partitioned: true, path: '/', maxAge: 24 * 3600_000 } : { httpOnly: true, secure: false, sameSite: 'lax', path: '/', maxAge: 24 * 3600_000 });
     return { csrf_token: csrf, identity_verified: !['CREATED', 'IDENTITY_PENDING'].includes(app.status) };
+  }
+
+  private async isDdOriginated(session: { customerReference: string | null; order?: { merchantOrderReference: string } | null }, orderRef?: string): Promise<boolean> {
+    if (session.customerReference) return true;
+    const ref = orderRef ?? session.order?.merchantOrderReference;
+    if (!ref) return false;
+    try {
+      const rows = await this.prisma.$queryRaw<Array<{ id: string }>>`SELECT "id" FROM "dd_purchase_handoff_tokens" WHERE "orderReference" = ${ref} LIMIT 1`;
+      return rows.length > 0;
+    } catch { return false; }
+  }
+
+  private async resolvePortalIdentity(req?: AuthedRequest): Promise<{ portalAccountId: string; customerId: string | null; ddCustomerRef: string | null } | null> {
+    const token = (req as any)?.cookies?.['araf_customer_session'];
+    if (typeof token !== 'string' || !token) return null;
+    const db = this.prisma as any;
+    const session = await db.customerPortalSession.findUnique({ where: { tokenHash: this.crypto.tokenHash(token) } });
+    if (!session || session.revokedAt || session.expiresAt.getTime() < Date.now()) return null;
+    const account = await db.customerPortalAccount.findUnique({ where: { id: session.loginAccountId }, select: { id: true, customerId: true } });
+    if (!account) return null;
+    let ddCustomerRef: string | null = null;
+    if (account.customerId) {
+      const rows = await this.prisma.$queryRaw<Array<{ subject: string }>>`SELECT "subject" FROM "customer_external_identities" WHERE "customerId" = ${account.customerId} AND "provider" = 'dear-daily' LIMIT 5`;
+      const row = rows[0];
+      if (row?.subject) ddCustomerRef = createHash('sha256').update('dd-customer:' + row.subject).digest('hex');
+    }
+    return { portalAccountId: account.id, customerId: account.customerId ?? null, ddCustomerRef };
+  }
+
+  private async assertDdPortalIdentity(session: { customerReference: string | null; order?: { merchantOrderReference: string } | null }, req?: AuthedRequest, tokenCustomerRef?: string | null) {
+    const dd = await this.isDdOriginated(session);
+    if (!dd) return; // explicit legacy/non-DD rule
+    if (!session.customerReference) throw new AppError('FORBIDDEN', undefined, 'DD customer binding missing');
+    if (tokenCustomerRef && tokenCustomerRef !== session.customerReference) throw new AppError('FORBIDDEN', undefined, 'DD handoff customer mismatch');
+    const portal = await this.resolvePortalIdentity(req);
+    if (!portal || !portal.customerId) throw new AppError('UNAUTHENTICATED', undefined, 'Customer sign-in required');
+    if (!portal.ddCustomerRef) throw new AppError('FORBIDDEN', undefined, 'DD identity not linked');
+    if (portal.ddCustomerRef !== session.customerReference) throw new AppError('FORBIDDEN', undefined, 'DD customer identity mismatch');
+    if (tokenCustomerRef && portal.ddCustomerRef !== tokenCustomerRef) throw new AppError('FORBIDDEN', undefined, 'DD customer identity mismatch');
+    return portal;
   }
 
   // ---- Consent ---------------------------------------------------------------------------

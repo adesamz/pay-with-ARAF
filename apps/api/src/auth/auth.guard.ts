@@ -16,7 +16,8 @@ export type AuthSpec =
   | { kind: 'public' }
   | { kind: 'portal'; portal: PortalName; permissions: PermissionCode[]; allowWithoutMfa?: boolean }
   | { kind: 'apiKey'; scope: ApiScope }
-  | { kind: 'customer'; requireAuthenticated: boolean };
+  | { kind: 'customer'; requireAuthenticated: boolean }
+  | { kind: 'customerPortal' };
 
 const AUTH_KEY = 'araf:auth';
 export const Public = () => SetMetadata(AUTH_KEY, { kind: 'public' } satisfies AuthSpec);
@@ -27,9 +28,11 @@ export const PortalSession = (portal: PortalName, allowWithoutMfa = false) =>
 export const ApiKey = (scope: ApiScope) => SetMetadata(AUTH_KEY, { kind: 'apiKey', scope } satisfies AuthSpec);
 /** Customer checkout session. `authenticated` = OTP verified and active within the inactivity window. */
 export const Customer = (authenticated = true) => SetMetadata(AUTH_KEY, { kind: 'customer', requireAuthenticated: authenticated } satisfies AuthSpec);
+export const CustomerPortal = () => SetMetadata(AUTH_KEY, { kind: 'customerPortal' } satisfies AuthSpec);
 
 export const SESSION_COOKIES: Record<PortalName, string> = { ADMIN: 'araf_admin_session', PARTNER: 'araf_partner_session' };
 export const CUSTOMER_COOKIE = 'araf_checkout_session';
+export const CUSTOMER_PORTAL_COOKIE = 'araf_customer_session';
 export const CSRF_HEADER = 'x-csrf-token';
 
 export const SESSION_IDLE_MS = 15 * 60_000;
@@ -59,12 +62,19 @@ export interface CustomerContext {
   authenticated: boolean;
 }
 
+export interface CustomerPortalContext {
+  sessionId: string;
+  loginAccountId: string;
+  customerId: string | null;
+}
+
 export interface AuthedRequest extends Request {
   correlationId: string;
   actor: Actor;
   portal?: PortalContext;
   api?: ApiContext;
   customer?: CustomerContext;
+  customerPortal?: CustomerPortalContext;
   rawBody?: Buffer;
 }
 
@@ -99,6 +109,10 @@ export class AuthGuard implements CanActivate {
       case 'customer':
         if (!this.config.CUSTOMER_FINANCING_ENABLED) throw new AppError('ARAF_UNAVAILABLE');
         return this.customer(req, spec.requireAuthenticated);
+      case 'customerPortal':
+        return this.customerPortal(req);
+      default:
+        throw new AppError('FORBIDDEN');
     }
   }
 
@@ -183,6 +197,27 @@ export class AuthGuard implements CanActivate {
     if (!cred.lastUsedAt || Date.now() - cred.lastUsedAt.getTime() > 60_000) {
       await this.prisma.partnerApiCredential.update({ where: { id: cred.id }, data: { lastUsedAt: new Date(), lastUsedIp: req.ip } });
     }
+    return true;
+  }
+
+
+  private async customerPortal(req: AuthedRequest): Promise<boolean> {
+    const token = req.cookies?.[CUSTOMER_PORTAL_COOKIE];
+    if (!token || typeof token !== 'string') throw new AppError('UNAUTHENTICATED');
+    const db = this.prisma as any;
+    const session = await db.customerPortalSession.findUnique({ where: { tokenHash: this.crypto.tokenHash(token) } });
+    if (!session || session.revokedAt || session.expiresAt.getTime() < Date.now()) throw new AppError('UNAUTHENTICATED');
+    if (Date.now() - session.lastActivityAt.getTime() > SESSION_IDLE_MS) {
+      await db.customerPortalSession.update({ where: { id: session.id }, data: { revokedAt: new Date() } });
+      throw new AppError('SESSION_EXPIRED');
+    }
+    if (MUTATING.has(req.method)) {
+      const header = req.headers[CSRF_HEADER];
+      if (typeof header !== 'string' || !safeEqual(this.crypto.tokenHash(header), session.csrfTokenHash)) throw new AppError('CSRF_FAILED');
+    }
+    await db.customerPortalSession.update({ where: { id: session.id }, data: { lastActivityAt: new Date() } });
+    req.customerPortal = { sessionId: session.id, loginAccountId: session.loginAccountId ?? '', customerId: session.customerId ?? null };
+    req.actor = { type: 'CUSTOMER', id: session.customerId ?? session.loginAccountId ?? session.id, label: 'Customer portal', ip: req.ip, userAgent: req.headers['user-agent'], correlationId: req.correlationId };
     return true;
   }
 
