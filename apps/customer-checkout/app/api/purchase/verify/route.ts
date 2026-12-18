@@ -1,5 +1,5 @@
 import { NextResponse, type NextRequest } from "next/server";
-import { createPublicKey, createVerify, createHash } from "node:crypto";
+import { createPublicKey, verify, createHash } from "node:crypto";
 
 type Claims = { iss: string; aud: string; merchant_id: string; order_reference: string; amount_kobo: number; currency: "NGN"; transaction_id: string; iat: number; exp: number };
 
@@ -11,10 +11,8 @@ function verifySignature(token: string): Claims {
   const pub = process.env.DD_ARAF_HANDOFF_PUBLIC_KEY;
   if (!pub) throw new Error("missing_public_key");
   const key = createPublicKey({ key: Buffer.from(pub, "base64"), format: "der", type: "spki" });
-  const verifier = createVerify("ed25519");
-  verifier.update(h + "." + p);
-  verifier.end();
-  if (!verifier.verify(key, Buffer.from(s, "base64url"))) throw new Error("bad_signature");
+  const ok = verify(null, Buffer.from(h + "." + p), key, Buffer.from(s, "base64url"));
+  if (!ok) throw new Error("bad_signature");
   const claims = JSON.parse(Buffer.from(p, "base64url").toString("utf8")) as Claims;
   const now = Math.floor(Date.now() / 1000);
   if (claims.exp < now) throw new Error("expired");
