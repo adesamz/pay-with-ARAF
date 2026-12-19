@@ -45,6 +45,23 @@ interface Documents { acknowledgements: Array<{ acceptance_reference: string; ty
 const TONE: Record<string, 'info' | 'gold' | 'success' | 'danger' | 'neutral'> = { progress: 'info', action: 'gold', success: 'success', negative: 'danger', neutral: 'neutral' };
 const label = (v: string | { label: string }) => (typeof v === 'string' ? v.replace(/_/g, ' ').toLowerCase().replace(/^./, (c) => c.toUpperCase()) : v.label);
 type Group = 'all' | 'progress' | 'approved' | 'closed';
+/** Customers see three statuses: Submitted, Approved or Failed. The detailed wording stays in each description. */
+const APPROVED_LABELS = new Set(['Approved', 'Approved — documents required', 'Set up your repayments', 'Purchasing your item', 'Item purchased — sale agreement', 'Ready for dispatch', 'Dispatched', 'Delivered']);
+const FAILED_LABELS = new Set(['Rejected', 'Not approved', 'Cancelled', 'Expired', 'Failed']);
+function simpleStatus(s: { label: string; tone?: string }): 'Submitted' | 'Approved' | 'Failed' {
+  if (s.tone === 'negative' || FAILED_LABELS.has(s.label)) return 'Failed';
+  if (s.tone === 'success' || APPROVED_LABELS.has(s.label)) return 'Approved';
+  return 'Submitted';
+}
+/** A timeline in the three statuses, without repeating the same one twice in a row. */
+function simpleTimeline<T extends { status: { label: string }; at: string }>(timeline: T[]): Array<{ label: string; at: string }> {
+  const out: Array<{ label: string; at: string }> = [];
+  for (const t of timeline) {
+    const label = simpleStatus(t.status);
+    if (out[out.length - 1]?.label !== label) out.push({ label, at: t.at });
+  }
+  return out;
+}
 const groupOf = (a: Application): Exclude<Group, 'all'> => (a.status.tone === 'success' ? 'approved' : a.status.tone === 'negative' ? 'closed' : 'progress');
 const GROUPS: Array<[Group, string]> = [['all', 'All'], ['progress', 'In progress'], ['approved', 'Approved'], ['closed', 'Closed']];
 
@@ -66,18 +83,18 @@ function sampleData() {
   const applications: Application[] = [
     {
       reference: 'SAMPLE-ARAF-0003', merchant: 'Dear & Daily (sample)', product: 'Family breakfast bundle', requested_amount: 4500000, applied_at: daysAgo(1),
-      status: { label: 'Yet to be approved', description: 'Sample: your application is with the Bank for a decision.', tone: 'progress' },
-      timeline: [{ status: { label: 'Submitted' }, at: daysAgo(1) }, { status: { label: 'Yet to be approved' }, at: daysAgo(1) }], resumable: false,
+      status: { label: 'Submitted', description: 'Sample: your application is with the Bank for a decision.', tone: 'progress' },
+      timeline: [{ status: { label: 'Submitted' }, at: daysAgo(1) }], resumable: false,
     },
     {
       reference: 'SAMPLE-ARAF-0002', merchant: 'Dear & Daily (sample)', product: 'Weekly groceries', requested_amount: 3000000, applied_at: daysAgo(34),
       status: { label: 'Approved', description: 'Sample: financing approved and your goods were delivered.', tone: 'success' },
-      timeline: [{ status: { label: 'Submitted' }, at: daysAgo(34) }, { status: { label: 'Yet to be approved' }, at: daysAgo(34) }, { status: { label: 'Approved' }, at: daysAgo(33) }], resumable: false,
+      timeline: [{ status: { label: 'Submitted' }, at: daysAgo(34) }, { status: { label: 'Approved' }, at: daysAgo(33) }], resumable: false,
     },
     {
       reference: 'SAMPLE-ARAF-0001', merchant: 'Dear & Daily (sample)', product: 'Kitchen essentials', requested_amount: 1500000, applied_at: daysAgo(75),
-      status: { label: 'Not approved', description: 'Sample: this application was not approved. No reasons are shared.', tone: 'negative' },
-      timeline: [{ status: { label: 'Submitted' }, at: daysAgo(75) }, { status: { label: 'Not approved' }, at: daysAgo(74) }], resumable: false,
+      status: { label: 'Failed', description: 'Sample: this application was not approved. No reasons are shared.', tone: 'negative' },
+      timeline: [{ status: { label: 'Submitted' }, at: daysAgo(75) }, { status: { label: 'Failed' }, at: daysAgo(74) }], resumable: false,
     },
   ];
   const financing: Facility[] = [{
@@ -528,19 +545,19 @@ function Home({ api, profile, go, kyc, openKyc }: { api: Api; profile: Profile; 
         <div className="grid gap-4 lg:grid-cols-5">
           <div className="lg:col-span-3"><ActivityChart applications={all} /></div>
           <div className="lg:col-span-2">
-            <Card title="Latest application" action={latest && <Badge tone={TONE[latest.status.tone] ?? 'neutral'}>{latest.status.label}</Badge>}>
+            <Card title="Latest application" action={latest && <Badge tone={TONE[latest.status.tone] ?? 'neutral'}>{simpleStatus(latest.status)}</Badge>}>
               {latest ? (
                 <>
                   <p className="font-medium text-fg">{latest.merchant ?? 'Merchant'} · {latest.product ?? 'Purchase'}</p>
                   <p className="text-xs text-muted"><span className="font-mono">{latest.reference}</span> · {latest.requested_amount !== null ? formatNaira(latest.requested_amount) : '—'}</p>
                   <ol className="mt-4 space-y-0">
-                    {latest.timeline.map((t, i) => {
-                      const last = i === latest.timeline.length - 1;
+                    {simpleTimeline(latest.timeline).map((t, i, list) => {
+                      const last = i === list.length - 1;
                       return (
                         <li key={i} className="relative flex gap-3 pb-4 last:pb-0">
                           {!last && <span aria-hidden="true" className="absolute left-[7px] top-4 h-full w-px bg-border" />}
                           <span aria-hidden="true" className={cn('relative mt-1 h-[15px] w-[15px] shrink-0 rounded-full border-2', last ? 'border-gold bg-gold shadow-[0_0_0_4px_rgb(var(--color-gold)/0.2)]' : 'border-gold/60 bg-surface')} />
-                          <span className="text-sm"><span className={cn('block', last ? 'font-semibold text-fg' : 'text-muted')}>{t.status.label}</span><span className="text-xs text-subtle">{formatDateTime(t.at)}</span></span>
+                          <span className="text-sm"><span className={cn('block', last ? 'font-semibold text-fg' : 'text-muted')}>{t.label}</span><span className="text-xs text-subtle">{formatDateTime(t.at)}</span></span>
                         </li>
                       );
                     })}
@@ -658,13 +675,13 @@ function ApplicationRow({ a }: { a: Application }) {
           <span className="text-xs text-muted"><span className="font-mono">{a.reference}</span> · {formatDate(a.applied_at)} · {a.requested_amount !== null ? formatNaira(a.requested_amount) : '—'}</span>
         </span>
         <span className="flex items-center gap-2">
-          <Badge tone={TONE[a.status.tone] ?? 'neutral'}>{a.status.label}</Badge>
+          <Badge tone={TONE[a.status.tone] ?? 'neutral'}>{simpleStatus(a.status)}</Badge>
           <span aria-hidden="true" className="text-muted transition group-open:rotate-180">⌄</span>
         </span>
       </summary>
       <div className="border-t border-border px-4 py-3">
         <p className="text-sm text-muted">{a.status.description}</p>
-        <ol className="mt-3 space-y-1 border-l-2 border-gold/40 pl-3 text-sm">{a.timeline.map((t, i) => <li key={i} className="text-muted"><span className="text-fg">{t.status.label}</span> · {formatDateTime(t.at)}</li>)}</ol>
+        <ol className="mt-3 space-y-1 border-l-2 border-gold/40 pl-3 text-sm">{simpleTimeline(a.timeline).map((t, i) => <li key={i} className="text-muted"><span className="text-fg">{t.label}</span> · {formatDateTime(t.at)}</li>)}</ol>
       </div>
     </details>
   );

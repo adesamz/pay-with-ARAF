@@ -9,7 +9,7 @@ export interface CustomerStatus {
   tone: 'neutral' | 'progress' | 'action' | 'success' | 'negative';
 }
 
-/** Approval tracker stages, in display order: Submitted, Yet to be approved, Approved, Rejected, Failed. */
+/** Stages the API reports. Customers see three: Submitted (incl. yet to be approved), Approved, Failed (incl. rejected). */
 export type TrackerStage = 'SUBMITTED' | 'PENDING_APPROVAL' | 'APPROVED' | 'REJECTED' | 'FAILED';
 
 /** Pay with ARAF Terms and Privacy Notice in force, and whether the signed-in customer still has to accept them. */

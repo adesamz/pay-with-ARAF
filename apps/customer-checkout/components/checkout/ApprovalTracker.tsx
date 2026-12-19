@@ -1,21 +1,30 @@
 import type { TrackerStage } from '@/lib/types';
 
-/** Same order and labels as TRACKER_STAGES in @araf/business-rules (the API decides the current stage). */
-const STAGES: ReadonlyArray<{ stage: TrackerStage; label: string }> = [
+type ShownStage = 'SUBMITTED' | 'APPROVED' | 'FAILED';
+
+/** The three statuses customers see. The API still sends its detailed stage; it is folded in here. */
+const STAGES: ReadonlyArray<{ stage: ShownStage; label: string }> = [
   { stage: 'SUBMITTED', label: 'Submitted' },
-  { stage: 'PENDING_APPROVAL', label: 'Yet to be approved' },
   { stage: 'APPROVED', label: 'Approved' },
-  { stage: 'REJECTED', label: 'Rejected' },
   { stage: 'FAILED', label: 'Failed' },
 ];
 
+/** "Yet to be approved" shows as Submitted; "Rejected" shows as Failed. */
+export function shownStage(stage: TrackerStage | null): ShownStage | null {
+  if (stage === 'SUBMITTED' || stage === 'PENDING_APPROVAL') return 'SUBMITTED';
+  if (stage === 'APPROVED') return 'APPROVED';
+  if (stage === 'REJECTED' || stage === 'FAILED') return 'FAILED';
+  return null;
+}
+
 /**
- * Five-stage approval tracker. The stage the application is at is shown in green and bold; the others stay muted.
- * Approved, Rejected and Failed are alternative outcomes, so only one of them is ever current.
+ * Three-stage status tracker. The current stage is shown in green and bold; the others stay muted.
+ * Approved and Failed are alternative outcomes, so only one of them is ever current.
  */
-export function ApprovalTracker({ current }: { current: TrackerStage | null }) {
+export function ApprovalTracker({ current: stage }: { current: TrackerStage | null }) {
+  const current = shownStage(stage);
   return (
-    <ol className="grid gap-2 sm:grid-cols-5" aria-label="Application status">
+    <ol className="grid gap-2 sm:grid-cols-3" aria-label="Application status">
       {STAGES.map(({ stage, label }) => {
         const active = stage === current;
         return (
