@@ -1,12 +1,13 @@
 'use client';
 
 import { Suspense, createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { Alert, ApiError, AppShell, Badge, Button, Logo, Skeleton, ThemeToggle, cn, createApiClient, formatDate, formatDateTime, formatNaira, type NavItem } from '@araf/ui';
+import { Alert, ApiError, AppShell, Badge, Button, Dialog, Logo, Skeleton, ThemeToggle, cn, createApiClient, formatDate, formatDateTime, formatNaira, type NavItem } from '@araf/ui';
 import { TermsConsent } from '@/components/TermsConsent';
 import { DemoAuthenticator } from '@/components/account/DemoAuthenticator';
 import { KycDialog } from '@/components/account/KycDialog';
 import { Welcome } from '@/components/account/Welcome';
 import { DEMO_AUTHENTICATOR_LOGIN, endDemoSession, readDemoSession, type DemoSession } from '@/lib/demo-authenticator';
+import { IDLE_TIMEOUT_MS, broadcastSignOut, idleExpired, useIdleSignOut } from '@/lib/idle-timeout';
 import { laterThisSession, markLater, maskBvn, readBill, readKyc, type DemoKyc } from '@/lib/demo-kyc';
 import type { PortalTerms } from '@/lib/types';
 
@@ -166,6 +167,7 @@ function Account() {
   const [terms, setTerms] = useState<PortalTerms | null>(null);
   const [demo, setDemo] = useState<DemoSession | null>(null);
   const [showSignIn, setShowSignIn] = useState(false);
+  const [timedOut, setTimedOut] = useState(false);
   const [kyc, setKyc] = useState<DemoKyc | null>(null);
   const [kycOpen, setKycOpen] = useState(false);
   const kycAccount = profile ? (demo ? `demo:${demo.email.toLowerCase()}` : `customer:${profile.customer_id ?? profile.email ?? 'me'}`) : null;
@@ -190,12 +192,13 @@ function Account() {
   }, []);
 
   const enterDemo = useCallback((s: DemoSession) => {
-    setDemo(s); setProfile(demoProfile(s)); setTerms(null); setError(null); setTab('home'); setState('ready');
+    setTimedOut(false); setDemo(s); setProfile(demoProfile(s)); setTerms(null); setError(null); setTab('home'); setState('ready');
   }, []);
 
   const load = useCallback(async () => {
     try {
       const demoSession = readDemoSession();
+      if (demoSession && idleExpired()) { endDemoSession(); broadcastSignOut(); setTimedOut(true); setState('signin'); return; }
       if (demoSession) { enterDemo(demoSession); return; }
       if (DD_DEMO) {
         const res = await fetch('/api/customer/dd-demo', { credentials: 'same-origin', cache: 'no-store' });
@@ -233,13 +236,21 @@ function Account() {
     void load();
   }, [load]);
 
-  const signOut = async () => {
+  const signOut = async (opts: { remote?: boolean } = {}) => {
+    if (!opts.remote) broadcastSignOut(); // sign out every other open tab too
     if (demo) { endDemoSession(); setDemo(null); setProfile(null); setError(null); setState('signin'); return; }
     try { await api.post('/api/customer/auth/logout', {}); } catch { /* session already gone */ }
     csrf.current = null;
     document.cookie = 'araf_customer_csrf=; Max-Age=0; Path=/; SameSite=Lax';
     setProfile(null); setState('signin');
   };
+
+  // Sign out after 4 minutes without activity, with a 1-minute warning first.
+  const idle = useIdleSignOut({
+    enabled: state === 'ready' && !!profile && (!DD_DEMO || demo !== null),
+    onTimeout: () => { setKycOpen(false); setTimedOut(true); setShowSignIn(false); void signOut(); },
+    onRemoteSignOut: () => { setKycOpen(false); void signOut({ remote: true }); },
+  });
 
   const sample = DD_DEMO || demo !== null;
 
@@ -287,6 +298,22 @@ function Account() {
             {tab === 'support' && <Support />}
           </div>
           {kycAccount && <KycDialog open={kycOpen} account={kycAccount} existing={kyc} onClose={closeKyc} onSaved={onKycSaved} />}
+          <Dialog
+            open={idle.secondsLeft !== null}
+            onClose={idle.stay}
+            size="sm"
+            title="Still there?"
+            footer={(
+              <>
+                <Button variant="ghost" onClick={() => void signOut()}>Sign out now</Button>
+                <Button onClick={idle.stay}>Stay signed in</Button>
+              </>
+            )}
+          >
+            <p className="text-sm text-muted" aria-live="polite">
+              For your safety, you’ll be signed out in <span className="font-semibold tabular-nums text-fg">{idle.secondsLeft ?? 0} seconds</span> because there has been no activity for {Math.round((IDLE_TIMEOUT_MS - 60_000) / 60_000)} minutes.
+            </p>
+          </Dialog>
           <style>{'@keyframes fadeIn{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:none}}'}</style>
         </AppShell>
       </SampleMode.Provider>
@@ -300,6 +327,9 @@ function Account() {
         <ThemeToggle />
       </header>
       {state === 'loading' && <Skeleton className="h-48 w-full" />}
+      {state === 'signin' && timedOut && (
+        <Alert tone="info" title="You were signed out" className="mb-4">For your safety, we sign you out after {IDLE_TIMEOUT_MS / 60_000} minutes without activity. Please sign in again.</Alert>
+      )}
       {state === 'signin' && (DD_DEMO
         ? <Card title="Sign in with your Dear & Daily account"><p className="text-sm text-muted">This demo uses your existing Dear &amp; Daily customer session. Sign in there first, then return to this dashboard.</p><a className="mt-3 inline-flex min-h-[44px] items-center font-medium text-gold-strong underline" href="http://localhost:3000/login">Go to Dear &amp; Daily sign in</a></Card>
         : showSignIn
