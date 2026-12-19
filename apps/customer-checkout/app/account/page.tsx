@@ -4,11 +4,12 @@ import { Suspense, createContext, useCallback, useContext, useEffect, useMemo, u
 import { Alert, ApiError, AppShell, Badge, Button, Dialog, Logo, Skeleton, ThemeToggle, cn, createApiClient, formatDate, formatDateTime, formatNaira, type NavItem } from '@araf/ui';
 import { TermsConsent } from '@/components/TermsConsent';
 import { DemoAuthenticator } from '@/components/account/DemoAuthenticator';
+import { IdentityCard } from '@/components/account/IdentityCard';
 import { KycDialog } from '@/components/account/KycDialog';
 import { Welcome } from '@/components/account/Welcome';
 import { DEMO_AUTHENTICATOR_LOGIN, endDemoSession, readDemoSession, type DemoSession } from '@/lib/demo-authenticator';
 import { IDLE_TIMEOUT_MS, broadcastSignOut, idleExpired, useIdleSignOut } from '@/lib/idle-timeout';
-import { laterThisSession, markLater, maskBvn, readBill, readKyc, type DemoKyc } from '@/lib/demo-kyc';
+import { laterThisSession, markLater, readKyc, type DemoKyc } from '@/lib/demo-kyc';
 import type { PortalTerms } from '@/lib/types';
 
 /**
@@ -863,44 +864,6 @@ function ProfileTab({ profile, demo, kyc, kycAccount, openKyc }: { profile: Prof
           : 'Sign in with your existing Dear & Daily email address and password. Pay with ARAF verifies your identity through Dear & Daily and never stores your Dear & Daily password. BVN is used only for identity checks when you apply for financing.'}</p>
       </Card>
     </div>
-  );
-}
-
-function IdentityCard({ kyc, account, openKyc }: { kyc: DemoKyc | null; account: string | null; openKyc: () => void }) {
-  const [billErr, setBillErr] = useState(false);
-  const viewBill = async () => {
-    setBillErr(false);
-    try {
-      const blob = account ? await readBill(account) : undefined;
-      if (!blob) { setBillErr(true); return; }
-      const url = URL.createObjectURL(blob);
-      window.open(url, '_blank', 'noopener');
-      setTimeout(() => URL.revokeObjectURL(url), 60_000);
-    } catch { setBillErr(true); }
-  };
-  if (!kyc) {
-    return (
-      <Card title="Identity details" action={<Button size="sm" variant="gold" onClick={openKyc}>Add details</Button>}>
-        <Empty>Add your BVN, date of birth and a utility bill so your next Pay with ARAF application is faster.</Empty>
-      </Card>
-    );
-  }
-  return (
-    <Card title="Identity details" action={<Button size="sm" variant="secondary" onClick={openKyc}>Update</Button>}>
-      <dl className="grid grid-cols-[auto,1fr] gap-x-4 gap-y-2 text-sm">
-        <dt className="text-muted">BVN</dt><dd className="text-right font-mono text-fg">{maskBvn(kyc.bvnLast4)}</dd>
-        <dt className="text-muted">Date of birth</dt><dd className="text-right text-fg">{formatDate(`${kyc.dob}T12:00:00`)}</dd>
-        <dt className="text-muted">Utility bill</dt>
-        <dd className="flex items-center justify-end gap-2 text-right text-fg">
-          {kyc.bill
-            ? <><span className="max-w-[12rem] truncate">{kyc.bill.name}</span><button type="button" onClick={() => void viewBill()} className="text-xs font-medium text-gold-strong underline">View</button></>
-            : <button type="button" onClick={openKyc} className="text-xs font-medium text-gold-strong underline">Upload</button>}
-        </dd>
-        <dt className="text-muted">Saved</dt><dd className="text-right text-fg">{formatDateTime(kyc.savedAt)}</dd>
-      </dl>
-      {billErr && <p className="mt-2 text-xs text-danger">The bill file isn’t available in this browser any more. Please upload it again.</p>}
-      <p className="mt-3 flex flex-wrap items-center gap-2 text-xs text-muted"><Badge tone="gold">Demo</Badge>Saved only in this browser. Only the last 4 digits of your BVN are kept.</p>
-    </Card>
   );
 }
 

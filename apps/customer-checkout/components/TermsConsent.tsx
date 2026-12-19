@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 import { Button } from '@araf/ui';
 import type { PortalTerms } from '@/lib/types';
 
@@ -14,7 +14,16 @@ export function portalCsrf(): string | null {
  * Pay with ARAF Terms and Privacy Notice, shown once to a customer who arrived through Dear & Daily sign-in. Nothing
  * is recorded until the customer ticks the box and agrees; the API records the exact versions shown here.
  */
-export function TermsConsent({ terms, onAccepted }: { terms: PortalTerms; onAccepted: () => void }) {
+export function TermsConsent({ terms, onAccepted, eyebrow = 'Before you continue', title = 'Pay with ARAF terms and privacy', intro = 'This is your first visit to Pay with ARAF. Please read and agree to the following.', buttonLabel = 'Agree and continue', children }: {
+  terms: PortalTerms;
+  onAccepted: () => void;
+  eyebrow?: string;
+  title?: string;
+  intro?: ReactNode;
+  buttonLabel?: string;
+  /** Shown between the heading and the terms (e.g. the order being paid for). */
+  children?: ReactNode;
+}) {
   const [agreed, setAgreed] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -42,9 +51,10 @@ export function TermsConsent({ terms, onAccepted }: { terms: PortalTerms; onAcce
 
   return (
     <section className="rounded-lg border border-border bg-surface p-5 sm:p-7" aria-labelledby="terms-heading">
-      <p className="text-sm font-medium text-gold-strong">Before you continue</p>
-      <h2 id="terms-heading" className="mt-2 text-xl font-semibold text-fg">Pay with ARAF terms and privacy</h2>
-      <p className="mt-2 text-sm text-muted">This is your first visit to Pay with ARAF. Please read and agree to the following.</p>
+      <p className="text-sm font-medium text-gold-strong">{eyebrow}</p>
+      <h2 id="terms-heading" className="mt-2 text-xl font-semibold text-fg">{title}</h2>
+      {children}
+      <p className="mt-2 text-sm text-muted">{intro}</p>
       <div className="mt-4 space-y-3 text-sm leading-6 text-fg">
         <div className="rounded-md border border-border bg-surface-2 p-4">
           <h3 className="font-semibold">Terms and Conditions <span className="font-normal text-muted">(version {terms.terms.version})</span></h3>
@@ -61,7 +71,7 @@ export function TermsConsent({ terms, onAccepted }: { terms: PortalTerms; onAcce
       </label>
       {error && <p role="alert" className="mt-3 text-sm text-danger">{error}</p>}
       <div className="mt-5">
-        <Button onClick={() => void accept()} disabled={!agreed || busy}>{busy ? 'Saving…' : 'Agree and continue'}</Button>
+        <Button onClick={() => void accept()} disabled={!agreed || busy}>{busy ? 'Saving…' : buttonLabel}</Button>
       </div>
     </section>
   );

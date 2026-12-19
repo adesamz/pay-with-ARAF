@@ -1,6 +1,7 @@
 'use client';
 
-import { Button } from '@araf/ui';
+import { Button, formatNaira } from '@araf/ui';
+import type { ReactNode } from 'react';
 
 /**
  * Pay with ARAF welcome page, shown to signed-out visitors of /account before the sign-in card
@@ -19,7 +20,10 @@ const STEPS: Array<[string, string]> = [
   ['Receive, then repay', 'The Bank pays the store, you get your order and repay monthly.'],
 ];
 
-export function Welcome({ onStart }: { onStart: () => void }) {
+/** A real order, shown in place of the example card when the shopper arrives from a store's checkout. */
+export interface WelcomeOrder { store: string; reference: string; amount: number; items: Array<{ name: string; quantity: number }> }
+
+export function Welcome({ onStart, order, ctaLabel = 'Get started →', footnote }: { onStart: () => void; order?: WelcomeOrder; ctaLabel?: string; footnote?: ReactNode }) {
   return (
     <div className="space-y-8 pb-6">
       <section className="relative overflow-hidden rounded-xl bg-sidebar px-6 py-10 text-white sm:px-10 sm:py-14">
@@ -35,11 +39,25 @@ export function Welcome({ onStart }: { onStart: () => void }) {
               Halal Buy Now Pay Later at your favourite stores. Track your orders, offers and repayments in one place.
             </p>
             <div className="mt-7 flex flex-wrap items-center gap-3">
-              <Button size="lg" variant="gold" onClick={onStart}>Get started →</Button>
+              <Button size="lg" variant="gold" onClick={onStart}>{ctaLabel}</Button>
               <a href="#how-araf-works" className="inline-flex h-12 items-center rounded-md border border-white/20 px-4 text-sm font-medium text-white transition hover:bg-white/10">How it works</a>
             </div>
-            <p className="mt-4 text-xs text-sidebar-fg/70">Shopping at Dear &amp; Daily? Use the same account — no new password.</p>
+            <p className="mt-4 text-xs text-sidebar-fg/70">{footnote ?? <>Shopping at Dear &amp; Daily? Use the same account — no new password.</>}</p>
           </div>
+          {order ? (
+            <div className="relative mx-auto w-full max-w-xs">
+              <div className="rounded-xl border border-gold/40 bg-white/10 p-5 shadow-2xl backdrop-blur">
+                <p className="text-xs uppercase tracking-wide text-gold">Your {order.store} order</p>
+                <p className="mt-1 font-mono text-sm text-sidebar-fg/80">{order.reference}</p>
+                <p className="mt-3 text-3xl font-semibold">{formatNaira(order.amount, { noKobo: true })}</p>
+                <ul className="mt-3 space-y-1 text-sm text-sidebar-fg/90">
+                  {order.items.slice(0, 3).map((it, i) => <li key={`${it.name}-${i}`} className="flex items-start justify-between gap-3"><span className="min-w-0">{it.name}</span><span className="shrink-0 whitespace-nowrap text-sidebar-fg/70">× {it.quantity}</span></li>)}
+                  {order.items.length > 3 && <li className="text-xs text-sidebar-fg/70">+{order.items.length - 3} more</li>}
+                </ul>
+                <p className="mt-4 flex items-center gap-2 text-xs text-gold"><span aria-hidden="true">●</span>Ready for Pay with ARAF</p>
+              </div>
+            </div>
+          ) : (
           <div aria-hidden="true" className="relative mx-auto w-full max-w-xs">
             <div className="rotate-[-3deg] rounded-xl border border-white/10 bg-white/10 p-5 shadow-2xl backdrop-blur transition duration-500 hover:rotate-0">
               <p className="text-xs uppercase tracking-wide text-sidebar-fg/70">Dear &amp; Daily · Family Breakfast Bundle</p>
@@ -56,6 +74,7 @@ export function Welcome({ onStart }: { onStart: () => void }) {
               <p className="mt-2 text-[11px] text-sidebar-fg/60">Example only</p>
             </div>
           </div>
+          )}
         </div>
       </section>
 
@@ -80,8 +99,8 @@ export function Welcome({ onStart }: { onStart: () => void }) {
           ))}
         </ol>
         <div className="mt-6 flex flex-wrap items-center justify-between gap-3 border-t border-border pt-5">
-          <p className="text-sm text-muted">Ready to see your orders and offers?</p>
-          <Button onClick={onStart}>Continue to sign in</Button>
+          <p className="text-sm text-muted">{order ? 'Ready to continue with your order?' : 'Ready to see your orders and offers?'}</p>
+          <Button onClick={onStart}>{order ? ctaLabel.replace(/\s*→$/, '') : 'Continue to sign in'}</Button>
         </div>
       </section>
 

@@ -12,8 +12,7 @@ import { StepRouter } from './StepRouter';
 import { ErrorNotice, MerchantLink, SecurityNote } from './ui';
 import { CancelApplication } from './steps/Cancel';
 import { initEmbed, isEmbedded, post } from '@/lib/embed';
-import { ApprovalTracker } from './ApprovalTracker';
-import { TermsConsent, portalCsrf } from '../TermsConsent';
+import { DearDailyJourney } from './DearDailyJourney';
 
 export type ReturnAction =
   | { kind: 'account-opening'; state: string | null }
@@ -320,7 +319,7 @@ export function CheckoutApp({ sessionId, returnAction }: { sessionId: string; re
   }, [view]);
 
   if (phase.kind === 'loading' || (phase.kind === 'ready' && (!summary || !view))) return <LoadingScreen summary={summary} />;
-  if (phase.kind === 'checkout-only' && summary) return <CheckoutOnlyScreen summary={summary} />;
+  if (phase.kind === 'checkout-only' && summary) return <DearDailyJourney summary={summary} />;
   if (phase.kind === 'expired' || phase.kind === 'error' || !summary || !view) {
     return <UnavailableScreen summary={summary} phase={phase} onRetry={() => window.location.reload()} />;
   }
@@ -397,87 +396,6 @@ export function CheckoutApp({ sessionId, returnAction }: { sessionId: string; re
         {summary.sandbox && <SandboxTools />}
       </div>
     </CheckoutContextProvider>
-  );
-}
-
-/**
- * Dear & Daily demo (financing switched off: no BVN, no credit check, no ARAF). The customer arrives signed in, sees
- * the cart Dear & Daily sent, and the approval tracker at Submitted. Nothing is paid or approved here.
- */
-function CheckoutOnlyScreen({ summary }: { summary: Summary }) {
-  const returnUrl = safeHref(summary.return_url);
-  const cancelUrl = safeHref(summary.cancel_url);
-  // First visit: the customer reads and agrees to the Pay with ARAF terms before anything else.
-  const [termsDone, setTermsDone] = useState(!summary.portal_terms?.required);
-  // Once the terms are accepted, record the checkout as submitted (Pay with ARAF then tells Dear & Daily, once).
-  // The call is idempotent; a failure leaves the page as it is and is tried again on the next visit.
-  const submitted = useRef(Boolean(summary.submitted_at));
-  useEffect(() => {
-    if (!termsDone || !summary.portal_terms || submitted.current) return;
-    submitted.current = true;
-    void fetch(`/api/checkout/sessions/${encodeURIComponent(summary.session_id)}/submit`, {
-      method: 'POST',
-      credentials: 'same-origin',
-      headers: { 'content-type': 'application/json', 'x-csrf-token': portalCsrf() ?? '' },
-      body: '{}',
-    }).catch(() => {
-      /* network failure: the next visit tries again */
-    });
-  }, [termsDone, summary.portal_terms, summary.session_id]);
-  if (!termsDone && summary.portal_terms) {
-    return (
-      <div className="min-h-screen bg-bg">
-        <header className="border-b border-border bg-surface">
-          <div className="mx-auto flex h-16 max-w-5xl items-center px-4 sm:px-6"><Logo /></div>
-        </header>
-        <main id="main" className="mx-auto max-w-3xl space-y-5 px-4 py-8 sm:px-6">
-          <TermsConsent terms={summary.portal_terms} onAccepted={() => setTermsDone(true)} />
-        </main>
-      </div>
-    );
-  }
-  return (
-    <div className="min-h-screen bg-bg">
-      <header className="border-b border-border bg-surface">
-        <div className="mx-auto flex h-16 max-w-5xl items-center px-4 sm:px-6"><Logo /></div>
-      </header>
-      <main id="main" className="mx-auto max-w-3xl space-y-5 px-4 py-8 sm:px-6">
-        <section className="rounded-lg border border-border bg-surface p-5 sm:p-7">
-          <p className="text-sm font-medium text-gold-strong">{summary.partner.name} · Order {summary.merchant_order_reference}</p>
-          <h1 className="mt-2 text-2xl font-semibold text-fg">Your order has been submitted</h1>
-          <p className="mt-2 text-sm leading-6 text-muted">We received your cart from {summary.partner.name}. Your application is not yet approved; this page shows where it is.</p>
-          <div className="mt-5">
-            <ApprovalTracker current={summary.tracker_stage} />
-          </div>
-        </section>
-
-        <section className="rounded-lg border border-border bg-surface p-5 sm:p-7" aria-labelledby="cart-heading">
-          <h2 id="cart-heading" className="text-base font-semibold text-fg">Your cart</h2>
-          <ul className="mt-4 divide-y divide-border text-sm">
-            {summary.items.map((item, i) => (
-              <li key={`${item.name}-${i}`} className="flex justify-between gap-4 py-3">
-                <span className="text-fg">
-                  {item.name} <span className="text-muted">× {item.quantity}</span>
-                </span>
-                <span className="tabular-nums text-fg">{formatNaira(item.line_amount)}</span>
-              </li>
-            ))}
-          </ul>
-          <dl className="mt-2 space-y-2 border-t border-border pt-3 text-sm">
-            <div className="flex justify-between gap-4"><dt className="text-muted">Order reference</dt><dd className="font-mono text-fg">{summary.merchant_order_reference}</dd></div>
-            <div className="flex justify-between gap-4 text-base font-semibold"><dt className="text-fg">Total</dt><dd className="tabular-nums text-fg">{formatNaira(summary.amount)}</dd></div>
-          </dl>
-          <div className="mt-6 flex flex-wrap items-center gap-3">
-            {(returnUrl || cancelUrl) && (
-              <a className="inline-flex min-h-11 items-center justify-center rounded-md bg-gold px-5 font-semibold text-fg" href={returnUrl ?? cancelUrl!}>
-                Back to {summary.partner.name}
-              </a>
-            )}
-            <span className="text-xs text-muted">Reference: <code className="font-mono">{summary.application_reference}</code></span>
-          </div>
-        </section>
-      </main>
-    </div>
   );
 }
 
