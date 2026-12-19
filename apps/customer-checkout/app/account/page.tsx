@@ -4,7 +4,10 @@ import { Suspense, createContext, useCallback, useContext, useEffect, useMemo, u
 import { Alert, ApiError, AppShell, Badge, Button, Logo, Skeleton, ThemeToggle, cn, createApiClient, formatDate, formatDateTime, formatNaira, type NavItem } from '@araf/ui';
 import { TermsConsent } from '@/components/TermsConsent';
 import { DemoAuthenticator } from '@/components/account/DemoAuthenticator';
+import { KycDialog } from '@/components/account/KycDialog';
+import { Welcome } from '@/components/account/Welcome';
 import { DEMO_AUTHENTICATOR_LOGIN, endDemoSession, readDemoSession, type DemoSession } from '@/lib/demo-authenticator';
+import { laterThisSession, markLater, maskBvn, readBill, readKyc, type DemoKyc } from '@/lib/demo-kyc';
 import type { PortalTerms } from '@/lib/types';
 
 /**
@@ -162,6 +165,29 @@ function Account() {
   const [error, setError] = useState<unknown>(null);
   const [terms, setTerms] = useState<PortalTerms | null>(null);
   const [demo, setDemo] = useState<DemoSession | null>(null);
+  const [showSignIn, setShowSignIn] = useState(false);
+  const [kyc, setKyc] = useState<DemoKyc | null>(null);
+  const [kycOpen, setKycOpen] = useState(false);
+  const kycAccount = profile ? (demo ? `demo:${demo.email.toLowerCase()}` : `customer:${profile.customer_id ?? profile.email ?? 'me'}`) : null;
+
+  // Identity details pop-up: shown on the dashboard until completed, unless "Later" was chosen this session.
+  useEffect(() => {
+    if (state !== 'ready' || terms || !kycAccount) { setKyc(null); setKycOpen(false); return; }
+    const saved = readKyc(kycAccount);
+    setKyc(saved);
+    setKycOpen(!saved && !laterThisSession(kycAccount));
+  }, [state, terms, kycAccount]);
+
+  const closeKyc = useCallback(() => {
+    setKycOpen(false);
+    if (kycAccount && !readKyc(kycAccount)) markLater(kycAccount);
+  }, [kycAccount]);
+  const onKycSaved = useCallback((k: DemoKyc) => { setKyc(k); setKycOpen(false); }, []);
+
+  // Skip the welcome page when coming back from a sign-in attempt or a direct #signin link.
+  useEffect(() => {
+    if (new URLSearchParams(window.location.search).has('error') || window.location.hash === '#signin') setShowSignIn(true);
+  }, []);
 
   const enterDemo = useCallback((s: DemoSession) => {
     setDemo(s); setProfile(demoProfile(s)); setTerms(null); setError(null); setTab('home'); setState('ready');
@@ -218,6 +244,7 @@ function Account() {
   const sample = DD_DEMO || demo !== null;
 
   if (state === 'ready' && profile && !terms) {
+    const shown: Profile = kyc ? { ...profile, profile_completion_percent: Math.max(profile.profile_completion_percent, kyc.bill ? 100 : 90) } : profile;
     const nav: NavItem[] = NAV.map((n) => ({ href: `#${n.id}`, label: n.label, section: n.section, icon: icon(n.d) }));
     const initials = `${profile.first_name[0] ?? ''}${profile.last_name[0] ?? ''}`.toUpperCase() || 'A';
     return (
@@ -251,14 +278,15 @@ function Account() {
         >
           {DD_DEMO && !demo && <div className="mb-4"><DemoBanner /></div>}
           <div key={tab} className="animate-[fadeIn_.25s_ease-out]">
-            {tab === 'home' && <Home api={api} profile={profile} go={setTab} />}
+            {tab === 'home' && <Home api={api} profile={shown} go={setTab} kyc={kyc} openKyc={() => setKycOpen(true)} />}
             {tab === 'applications' && <Applications api={api} />}
             {tab === 'financing' && <Financing api={api} />}
             {tab === 'purchases' && <Purchases api={api} />}
             {tab === 'documents' && <DocumentsTab api={api} />}
-            {tab === 'profile' && <ProfileTab profile={profile} demo={demo !== null} />}
+            {tab === 'profile' && <ProfileTab profile={profile} demo={demo !== null} kyc={kyc} kycAccount={kycAccount} openKyc={() => setKycOpen(true)} />}
             {tab === 'support' && <Support />}
           </div>
+          {kycAccount && <KycDialog open={kycOpen} account={kycAccount} existing={kyc} onClose={closeKyc} onSaved={onKycSaved} />}
           <style>{'@keyframes fadeIn{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:none}}'}</style>
         </AppShell>
       </SampleMode.Provider>
@@ -266,7 +294,7 @@ function Account() {
   }
 
   return (
-    <div className="mx-auto min-h-screen max-w-3xl px-4 pb-16">
+    <div className={cn('mx-auto min-h-screen px-4 pb-16', state === 'signin' && !DD_DEMO && !showSignIn ? 'max-w-5xl' : 'max-w-3xl')}>
       <header className="flex items-center justify-between py-4">
         <Logo />
         <ThemeToggle />
@@ -274,7 +302,14 @@ function Account() {
       {state === 'loading' && <Skeleton className="h-48 w-full" />}
       {state === 'signin' && (DD_DEMO
         ? <Card title="Sign in with your Dear & Daily account"><p className="text-sm text-muted">This demo uses your existing Dear &amp; Daily customer session. Sign in there first, then return to this dashboard.</p><a className="mt-3 inline-flex min-h-[44px] items-center font-medium text-gold-strong underline" href="http://localhost:3000/login">Go to Dear &amp; Daily sign in</a></Card>
-        : <SignIn initialError={error} onDemoSignedIn={enterDemo} />)}
+        : showSignIn
+          ? (
+            <div id="signin" className="space-y-3">
+              <button type="button" onClick={() => setShowSignIn(false)} className="text-sm font-medium text-muted hover:text-fg">← About Pay with ARAF</button>
+              <SignIn initialError={error} onDemoSignedIn={enterDemo} />
+            </div>
+          )
+          : <Welcome onStart={() => { setShowSignIn(true); window.scrollTo({ top: 0, behavior: 'smooth' }); }} />)}
       {state === 'ready' && profile && terms && <TermsConsent terms={terms} onAccepted={() => setTerms(null)} />}
     </div>
   );
@@ -389,7 +424,7 @@ function sumKobo(values: Array<number | null>): number {
   return values.reduce<number>((t, v) => t + (v ?? 0), 0);
 }
 
-function Home({ api, profile, go }: { api: Api; profile: Profile; go: (t: Tab) => void }) {
+function Home({ api, profile, go, kyc, openKyc }: { api: Api; profile: Profile; go: (t: Tab) => void; kyc: DemoKyc | null; openKyc: () => void }) {
   const sample = useSample();
   const sampleMode = useSampleMode();
   const apps = useData<{ applications: Application[] }>(api, '/api/customer/applications', { applications: sample.applications });
@@ -428,6 +463,13 @@ function Home({ api, profile, go }: { api: Api; profile: Profile; go: (t: Tab) =
           </button>
         </div>
       </section>
+
+      {!kyc && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-gold/50 bg-gold-soft/40 px-4 py-3">
+          <p className="text-sm text-fg"><span className="font-semibold">Complete your profile</span> — add your BVN, date of birth and a utility bill to speed up your next application.</p>
+          <Button size="sm" variant="gold" onClick={openKyc}>Add details</Button>
+        </div>
+      )}
 
       <Loading data={apps.data && fin.data} err={apps.err || fin.err}>
         {profile.financing_identity_pending && !sampleMode && (
@@ -765,10 +807,11 @@ function DocumentsTab({ api }: { api: Api }) {
   );
 }
 
-function ProfileTab({ profile, demo }: { profile: Profile; demo: boolean }) {
+function ProfileTab({ profile, demo, kyc, kycAccount, openKyc }: { profile: Profile; demo: boolean; kyc: DemoKyc | null; kycAccount: string | null; openKyc: () => void }) {
   return (
     <div className="space-y-4">
       <Heading eyebrow="Settings" title="Profile" />
+      <IdentityCard kyc={kyc} account={kycAccount} openKyc={openKyc} />
       {DD_DEMO && !demo && <Alert tone="info" title="Live Dear & Daily profile">Your name, email and phone come from your signed-in Dear &amp; Daily customer profile. BVN and bank details are intentionally not shown in this demo.</Alert>}
       {demo && <Alert tone="gold" title="Demo account">This account exists only in this browser. It was created with your email and Google Authenticator; nothing here is a real ARAF record.</Alert>}
       <Card title="Your details">
@@ -790,6 +833,44 @@ function ProfileTab({ profile, demo }: { profile: Profile; demo: boolean }) {
           : 'Sign in with your existing Dear & Daily email address and password. Pay with ARAF verifies your identity through Dear & Daily and never stores your Dear & Daily password. BVN is used only for identity checks when you apply for financing.'}</p>
       </Card>
     </div>
+  );
+}
+
+function IdentityCard({ kyc, account, openKyc }: { kyc: DemoKyc | null; account: string | null; openKyc: () => void }) {
+  const [billErr, setBillErr] = useState(false);
+  const viewBill = async () => {
+    setBillErr(false);
+    try {
+      const blob = account ? await readBill(account) : undefined;
+      if (!blob) { setBillErr(true); return; }
+      const url = URL.createObjectURL(blob);
+      window.open(url, '_blank', 'noopener');
+      setTimeout(() => URL.revokeObjectURL(url), 60_000);
+    } catch { setBillErr(true); }
+  };
+  if (!kyc) {
+    return (
+      <Card title="Identity details" action={<Button size="sm" variant="gold" onClick={openKyc}>Add details</Button>}>
+        <Empty>Add your BVN, date of birth and a utility bill so your next Pay with ARAF application is faster.</Empty>
+      </Card>
+    );
+  }
+  return (
+    <Card title="Identity details" action={<Button size="sm" variant="secondary" onClick={openKyc}>Update</Button>}>
+      <dl className="grid grid-cols-[auto,1fr] gap-x-4 gap-y-2 text-sm">
+        <dt className="text-muted">BVN</dt><dd className="text-right font-mono text-fg">{maskBvn(kyc.bvnLast4)}</dd>
+        <dt className="text-muted">Date of birth</dt><dd className="text-right text-fg">{formatDate(`${kyc.dob}T12:00:00`)}</dd>
+        <dt className="text-muted">Utility bill</dt>
+        <dd className="flex items-center justify-end gap-2 text-right text-fg">
+          {kyc.bill
+            ? <><span className="max-w-[12rem] truncate">{kyc.bill.name}</span><button type="button" onClick={() => void viewBill()} className="text-xs font-medium text-gold-strong underline">View</button></>
+            : <button type="button" onClick={openKyc} className="text-xs font-medium text-gold-strong underline">Upload</button>}
+        </dd>
+        <dt className="text-muted">Saved</dt><dd className="text-right text-fg">{formatDateTime(kyc.savedAt)}</dd>
+      </dl>
+      {billErr && <p className="mt-2 text-xs text-danger">The bill file isn’t available in this browser any more. Please upload it again.</p>}
+      <p className="mt-3 flex flex-wrap items-center gap-2 text-xs text-muted"><Badge tone="gold">Demo</Badge>Saved only in this browser. Only the last 4 digits of your BVN are kept.</p>
+    </Card>
   );
 }
 
