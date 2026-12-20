@@ -9,7 +9,7 @@ import { useApi } from '@/lib/hooks';
 import { useSession } from '@/lib/session';
 import { APPROVAL_TYPES, roleLabel } from '@/lib/labels';
 import { ActionDialog, ErrorAlert, Guard, Mono, Section } from '@/components/common';
-import { ConfigForm, ConfigSummary, PartnerDetailsForm, VendorManager, type PartnerDetail } from '@/components/partner-forms';
+import { CacReviewLine, ConfigForm, ConfigSummary, PartnerDetailsForm, VendorManager, type PartnerDetail } from '@/components/partner-forms';
 import { Icon } from '@/components/icons';
 import { PartnerPortalSettings } from '@/components/partner-portal-settings';
 import { PartnerFees } from '@/components/partner-fees';
@@ -100,6 +100,7 @@ function Partner() {
                       { label: 'Registered name', value: p.registered_name },
                       { label: 'Trading name', value: p.trading_name },
                       { label: 'Registration number', value: p.registration_number, mono: true },
+                      { label: 'CAC check', value: <CacReviewLine status={p.cac_status} check={p.cac_check} /> },
                       { label: 'Tax ID', value: p.tax_identification_number ?? '—', mono: true },
                       { label: 'Business type', value: p.business_type },
                       { label: 'Category', value: p.business_category },

@@ -25,6 +25,7 @@ const failClosed = <T extends object>(provider: string, name: string, extra: Par
 
 export function liveProviders(): ProviderSet {
   return {
+    businessRegistry: failClosed('CAC Business Registry', 'CAC business registry (live — not configured)'),
     identity: failClosed('BVN Identity Verification', 'BVN Identity (live — not configured)'),
     credit: failClosed('SeedFi', 'SeedFi (live — not configured)'),
     bankAccounts: failClosed('AltBank Accounts', 'AltBank accounts (live — not configured)'),
@@ -44,6 +45,7 @@ export function liveProviders(): ProviderSet {
 
 /** Provider capability matrix (spec §48) — documented status of each integration. */
 export const PROVIDER_CAPABILITY_MATRIX = [
+  { provider: 'CAC business registry', interface: 'BusinessRegistryProvider', sandbox: 'Simulator (fixed fake businesses)', live: 'CAC VAS Validation API when CAC_MODE=connected (company by RC, company by name)', capabilities: ['company by RC/BN number', 'settlement account name check'] },
   { provider: 'BVN identity verification', interface: 'IdentityVerificationProvider', sandbox: 'Simulator (synthetic identities)', live: 'Not configured — specification required', capabilities: ['BVN lookup', 'DOB match', 'identity-linked phone for OTP'] },
   { provider: 'SeedFi', interface: 'CreditAssessmentProvider', sandbox: 'Simulator', live: 'Not configured — SeedFi API documentation required', capabilities: ['SeedScore', 'bureau obligations', 'outstanding exposure', 'delinquency indicators'] },
   { provider: 'AltBank accounts', interface: 'BankAccountProvider', sandbox: 'Simulator', live: 'Not configured — internal API specification required', capabilities: ['accounts by BVN', 'account status', 'name enquiry', 'statement retrieval'] },

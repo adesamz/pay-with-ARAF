@@ -1,6 +1,8 @@
 import { Inject, Injectable, Logger } from '@nestjs/common';
 import {
   ArafHttpProvider,
+  CacVasBusinessRegistryProvider,
+  SandboxBusinessRegistryProvider,
   PericulumHttpProvider,
   PaystackCardProvider,
   PaystackNameEnquiryProvider,
@@ -129,6 +131,7 @@ export class ProvidersService {
         : null;
     const sandboxNotifications = new SandboxNotificationProvider(deps);
     this.sandbox = {
+      businessRegistry: new SandboxBusinessRegistryProvider(),
       identity: new SandboxIdentityProvider(),
       credit: new SandboxSeedFiProvider(),
       bankAccounts: altbank,
@@ -180,6 +183,10 @@ export class ProvidersService {
         timeoutMs: config.PERICULUM_TIMEOUT_MS,
       });
     }
+    // CAC: config already refuses CAC staging for PRODUCTION records (only vasapp.cac.gov.ng is accepted there).
+    if (config.CAC_MODE === 'connected' && config.CAC_BASE_URL && config.CAC_API_KEY) {
+      this.connected.businessRegistry = new CacVasBusinessRegistryProvider({ baseUrl: config.CAC_BASE_URL, apiKey: config.CAC_API_KEY, timeoutMs: config.CAC_TIMEOUT_MS });
+    }
     this.storage = new EncryptedFileStorage(config.STORAGE_DIR, crypto.encryptor);
   }
 
@@ -199,7 +206,7 @@ export class ProvidersService {
 
   /** Whether a provider (by its call name) is served by a real, connected adapter. */
   private isConnected(provider: string): boolean {
-    return (provider === 'ARAF' && !!this.connected.araf) || (provider === 'SEEDFI' && !!this.connected.credit) || (provider === 'PERICULUM' && !!this.connected.periculum) || (provider === 'PAYSTACK' && !!this.connected.cards) || (provider === 'NAME_ENQUIRY' && !!this.connected.nameEnquiry);
+    return (provider === 'ARAF' && !!this.connected.araf) || (provider === 'SEEDFI' && !!this.connected.credit) || (provider === 'PERICULUM' && !!this.connected.periculum) || (provider === 'PAYSTACK' && !!this.connected.cards) || (provider === 'NAME_ENQUIRY' && !!this.connected.nameEnquiry) || (provider === 'CAC' && !!this.connected.businessRegistry);
   }
 
   isSimulated(environment: Environment): boolean {
