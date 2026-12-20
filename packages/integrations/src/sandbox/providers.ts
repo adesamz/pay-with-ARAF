@@ -6,7 +6,11 @@ import {
   type AccountOpeningProvider,
   type BankAccount,
   type BankAccountProvider,
+  type BusinessLookupResult,
+  type BusinessNameMatchResult,
+  type BusinessRegistryProvider,
   type CallContext,
+  type RegisteredBusiness,
   type CardCollectionProvider,
   type SavedCard,
   type CoreBankingProvider,
@@ -23,6 +27,7 @@ import {
   type VendorPaymentProvider,
 } from '../interfaces';
 import { analyseStatement, generateStatement } from './statements';
+import { businessNamesMatch } from '../business-registry';
 import { findSandboxIdentity, sandboxAccountNumber, type ForcedOutcome, type SandboxIdentity } from './scenarios';
 
 /**
@@ -158,6 +163,9 @@ export class SandboxAltBankProvider implements BankAccountProvider, CoreBankingP
     }
     const known = await this.deps.store.get<{ accountName: string }>('NAME_ENQUIRY', `${bankCode}:${accountNumber}`);
     if (known) return known;
+    // Demo settlement accounts of the simulated CAC businesses (see SANDBOX_BUSINESSES).
+    const business = SANDBOX_BUSINESSES.find((b) => b.demoAccountNumber === accountNumber)?.business;
+    if (business) return { accountName: business.name };
     if (accountNumber.startsWith('000')) return null; // sandbox convention: unknown account
     return { accountName: `SANDBOX BENEFICIARY ${accountNumber.slice(-4)}` };
   }
@@ -508,5 +516,66 @@ export class SandboxMalwareScanner implements MalwareScanner {
   readonly name = 'Malware scanner (sandbox: EICAR signature detection)';
   async scan(data: Buffer) {
     return data.includes(Buffer.from('EICAR-STANDARD-ANTIVIRUS-TEST-FILE')) ? ('INFECTED' as const) : ('CLEAN' as const);
+  }
+}
+
+// ---- Business registry (CAC) ------------------------------------------------------------
+
+/**
+ * Fixed set of fake CAC records, so the onboarding demo and tests run with no CAC key.
+ * `demoAccountNumber` is a sandbox settlement account whose name enquiry returns the business
+ * name (see SandboxAltBankProvider.nameEnquiry), to demonstrate a passing CAC name check.
+ */
+export const SANDBOX_BUSINESSES: ReadonlyArray<{
+  number: string;
+  scenario: 'ACTIVE' | 'INACTIVE' | 'NOT_FOUND' | 'UNAVAILABLE' | 'INSUFFICIENT_BALANCE';
+  business?: RegisteredBusiness;
+  demoAccountNumber?: string;
+}> = [
+  {
+    number: '1000001',
+    scenario: 'ACTIVE',
+    demoAccountNumber: '3001000001',
+    business: { registrationNumber: '1000001', name: 'ACME STORES LIMITED', entityType: 'COMPANY', rawEntityType: 'COMPANY', address: '12 Allen Avenue, Ikeja, Lagos', status: 'ACTIVE', rawStatus: 'ACTIVE', registeredOn: '2019-03-14', lineOfBusiness: ['Retail trade of consumer electronics'] },
+  },
+  {
+    number: '2000002',
+    scenario: 'ACTIVE',
+    demoAccountNumber: '3002000002',
+    business: { registrationNumber: '2000002', name: 'BRIGHT FURNISHINGS', entityType: 'BUSINESS_NAME', rawEntityType: 'BUSINESS_NAME_FIRM', address: '4 Aba Road, Port Harcourt, Rivers', status: 'ACTIVE', rawStatus: 'ACTIVE', registeredOn: '2022-07-26', lineOfBusiness: ['Retail sale of furniture'] },
+  },
+  {
+    number: '1000003',
+    scenario: 'INACTIVE',
+    business: { registrationNumber: '1000003', name: 'OLD HARBOUR TRADING LIMITED', entityType: 'COMPANY', rawEntityType: 'COMPANY', address: '7 Marina, Lagos Island, Lagos', status: 'INACTIVE', rawStatus: 'INACTIVE', registeredOn: '2011-05-02', lineOfBusiness: ['General trading'] },
+  },
+  { number: '9999999', scenario: 'NOT_FOUND' },
+  { number: '1000500', scenario: 'UNAVAILABLE' },
+  { number: '1000402', scenario: 'INSUFFICIENT_BALANCE' },
+];
+
+export class SandboxBusinessRegistryProvider implements BusinessRegistryProvider {
+  readonly name = 'CAC business registry (sandbox simulator)';
+
+  private find(digits: string) {
+    const rec = SANDBOX_BUSINESSES.find((b) => b.number === digits);
+    if (rec?.scenario === 'UNAVAILABLE') throw new ProviderError('CAC', 'UNAVAILABLE', 'CAC not responding (simulated)');
+    return rec;
+  }
+
+  async lookupByNumber(registrationNumber: string, _ctx: CallContext): Promise<BusinessLookupResult> {
+    if (!/^\d{1,12}$/.test(registrationNumber)) return { outcome: 'INVALID_NUMBER' };
+    const rec = this.find(registrationNumber);
+    if (rec?.scenario === 'INSUFFICIENT_BALANCE') return { outcome: 'ACCOUNT_PROBLEM', problem: 'INSUFFICIENT_BALANCE' };
+    if (!rec?.business) return { outcome: 'NOT_FOUND' };
+    return { outcome: 'FOUND', business: { ...rec.business, lineOfBusiness: [...rec.business.lineOfBusiness] } };
+  }
+
+  async matchName(registrationNumber: string, name: string, _ctx: CallContext): Promise<BusinessNameMatchResult> {
+    if (!/^\d{1,12}$/.test(registrationNumber)) return { outcome: 'INVALID_NUMBER' };
+    const rec = this.find(registrationNumber);
+    if (rec?.scenario === 'INSUFFICIENT_BALANCE') return { outcome: 'ACCOUNT_PROBLEM', problem: 'INSUFFICIENT_BALANCE' };
+    if (!rec?.business) return { outcome: 'MISMATCH', registryName: null };
+    return businessNamesMatch(name, rec.business.name) ? { outcome: 'MATCH', registryName: rec.business.name } : { outcome: 'MISMATCH', registryName: rec.business.name };
   }
 }

@@ -91,6 +91,15 @@ const schema = z.object({
   /** Checkout sessions must carry a customer reference and link-token hash, so only the owner can open them. */
   CHECKOUT_CUSTOMER_LINK_REQUIRED: z.enum(['true', 'false']).default('false').transform((v) => v === 'true'),
   SANDBOX_OTP_VIA_MERCHANT_EMAIL: z.enum(['true', 'false']).default('false').transform((v) => v === 'true'),
+  /**
+   * CAC business checks (VAS Validation API). simulator = fixed fake businesses (sandbox only); connected = real CAC.
+   * Sandbox deployments may point at CAC staging (vasapp.oasisproducts.ng); production only at vasapp.cac.gov.ng.
+   */
+  CAC_MODE: z.enum(['simulator', 'connected']).default('simulator'),
+  CAC_BASE_URL: z.string().url().optional(),
+  /** From the CAC/Oasis VAS portal. Set in the host's secret settings only — never in code, chat or logs. */
+  CAC_API_KEY: z.string().min(8).optional(),
+  CAC_TIMEOUT_MS: z.coerce.number().int().min(1000).max(30000).default(8000),
 });
 
 export type AppConfig = z.infer<typeof schema> & {
@@ -138,6 +147,12 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   if (isProd && c.SEEDFI_BASE_URL && !c.SEEDFI_BASE_URL.startsWith('https://')) problems.push('SEEDFI_BASE_URL must use https');
   if (c.PAYSTACK_MODE === 'connected' && !c.PAYSTACK_SECRET_KEY) problems.push('PAYSTACK_SECRET_KEY is required when PAYSTACK_MODE=connected');
   if (isProd && c.PAYSTACK_SECRET_KEY?.startsWith('sk_test_')) problems.push('A Paystack TEST secret key cannot be used in production');
+  if (c.CAC_MODE === 'connected' && (!c.CAC_BASE_URL || !c.CAC_API_KEY)) problems.push('CAC_BASE_URL and CAC_API_KEY are required when CAC_MODE=connected');
+  if (c.CAC_BASE_URL) {
+    const host = new URL(c.CAC_BASE_URL).host;
+    if (c.PLATFORM_ENVIRONMENT === 'PRODUCTION' && host !== 'vasapp.cac.gov.ng') problems.push('PRODUCTION records may only use the live CAC address (vasapp.cac.gov.ng), never CAC staging');
+    if (isProd && !c.CAC_BASE_URL.startsWith('https://')) problems.push('CAC_BASE_URL must use https');
+  }
   if (c.SANDBOX_OTP_VIA_MERCHANT_EMAIL && (isProd || c.PLATFORM_ENVIRONMENT === 'PRODUCTION')) problems.push('SANDBOX_OTP_VIA_MERCHANT_EMAIL is sandbox-only');
   if (problems.length) throw new Error(`Unsafe configuration refused: ${problems.join('; ')}`);
   const isSandbox = c.PLATFORM_ENVIRONMENT === 'SANDBOX';

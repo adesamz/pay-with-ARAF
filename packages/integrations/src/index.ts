@@ -9,3 +9,5 @@ export * from './storage';
 export * from './live/seedfi';
 export * from './live/periculum';
 export * from './live/paystack';
+export * from './business-registry';
+export * from './live/cac-vas';

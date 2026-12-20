@@ -13,6 +13,7 @@ import { ProvidersService } from '../common/providers.service';
 import { ApprovalsService, approvedDirectly } from '../approvals/approvals.service';
 import { WebhooksService } from '../webhooks/webhooks.service';
 import { NotificationsService } from '../notifications/notifications.service';
+import { BusinessChecksService, cacLinkSchema } from './business-checks.service';
 
 const text = (max = 200) => z.string().trim().min(1).max(max);
 const naira = z.number().int().positive();
@@ -34,6 +35,8 @@ export const partnerInputSchema = z
     technical_contact_name: z.string().trim().max(120).optional(),
     technical_contact_email: z.string().email().max(254).optional(),
     risk_classification: z.enum(['LOW', 'MEDIUM', 'HIGH', 'UNCLASSIFIED']).default('UNCLASSIFIED'),
+    /** The CAC lookup the officer ran for this registration number, and their answer to "Is this your business?". */
+    ...cacLinkSchema,
   })
   .strict();
 
@@ -65,6 +68,7 @@ export const vendorInputSchema = z
     name: text(),
     registration_number: z.string().trim().max(40).optional(),
     categories: z.array(z.string().trim().min(1).max(64)).min(1),
+    ...cacLinkSchema,
   })
   .strict();
 
@@ -103,6 +107,7 @@ export class PartnersService implements OnModuleInit {
     private readonly providers: ProvidersService,
     private readonly webhooks: WebhooksService,
     private readonly notifications: NotificationsService,
+    private readonly checks: BusinessChecksService,
     @Inject(CONFIG) private readonly config: AppConfig,
   ) {}
 
@@ -192,8 +197,10 @@ export class PartnersService implements OnModuleInit {
     });
     if (!p) throw new AppError('NOT_FOUND');
     const approvals = await this.prisma.approvalRequest.findMany({ where: { partnerId: id }, orderBy: { createdAt: 'desc' } });
+    const vendorChecks = await Promise.all(p.vendors.map((v) => this.checks.reviewLine({ vendorId: v.id })));
     return {
       ...this.presentPartner(p),
+      cac_check: await this.checks.reviewLine({ partnerId: id }),
       configurations: p.configurations.map((c) => this.presentConfig(c)),
       domains: p.domains.map((d) => ({ id: d.id, environment: d.environment, kind: d.kind, value: d.value, approved: d.approved })),
       portal: await this.portalSettingsView(id),
@@ -211,6 +218,9 @@ export class PartnersService implements OnModuleInit {
         categories: v.categories,
         status: v.status,
         is_partner_itself: v.isPartnerItself,
+        registration_number: v.registrationNumber,
+        cac_status: v.cacStatus,
+        cac_check: vendorChecks[p.vendors.indexOf(v)],
         settlement_accounts: v.settlementAccounts.map((a) => ({
           id: a.id,
           bank_name: a.bankName,
@@ -219,6 +229,8 @@ export class PartnersService implements OnModuleInit {
           account_name: a.accountName,
           verified_name: a.verifiedName,
           verification_status: a.verificationStatus,
+          cac_name_match: a.cacNameMatch,
+          cac_name: a.cacName,
           status: a.status,
         })),
       })),
@@ -230,7 +242,7 @@ export class PartnersService implements OnModuleInit {
     };
   }
 
-  presentPartner(p: { id: string; partnerCode: string; registeredName: string; tradingName: string; registrationNumber: string; businessType: string; partnerType: string; websiteUrl: string; businessAddress: string; businessCategory: string; taxIdentificationNumber: string | null; contactName: string; contactEmail: string; contactPhone: string; technicalContactName: string | null; technicalContactEmail: string | null; riskClassification: string; status: string; createdAt: Date }) {
+  presentPartner(p: { id: string; partnerCode: string; registeredName: string; tradingName: string; registrationNumber: string; businessType: string; partnerType: string; websiteUrl: string; businessAddress: string; businessCategory: string; taxIdentificationNumber: string | null; contactName: string; contactEmail: string; contactPhone: string; technicalContactName: string | null; technicalContactEmail: string | null; riskClassification: string; status: string; createdAt: Date; entityType?: string | null; cacStatus?: string }) {
     return {
       id: p.id,
       partner_code: p.partnerCode,
@@ -249,6 +261,8 @@ export class PartnersService implements OnModuleInit {
       technical_contact_name: p.technicalContactName,
       technical_contact_email: p.technicalContactEmail,
       risk_classification: p.riskClassification,
+      entity_type: p.entityType ?? null,
+      cac_status: p.cacStatus ?? 'NOT_CHECKED',
       status: p.status,
       created_at: p.createdAt,
     };
@@ -308,6 +322,7 @@ export class PartnersService implements OnModuleInit {
         },
       });
       await tx.partnerStatusHistory.create({ data: { partnerId: p.id, toStatus: 'DRAFT', actorId: actor.id, reason: 'Created' } });
+      await this.checks.linkToPartner(tx, p.id, input, p, false, actor);
       await tx.partnerDomain.create({ data: { partnerId: p.id, environment: this.config.PLATFORM_ENVIRONMENT, kind: 'WEBSITE', value: new URL(input.website_url).origin } });
       // Direct merchants are their own supplier/beneficiary.
       if (input.partner_type === 'DIRECT_MERCHANT') {
@@ -325,7 +340,7 @@ export class PartnersService implements OnModuleInit {
     if (!p) throw new AppError('NOT_FOUND');
     if (!['DRAFT', 'ADDITIONAL_INFORMATION_REQUIRED'].includes(p.status)) throw new AppError('INVALID_STATE', undefined, 'Partner details can only be edited before approval. Use a configuration change request afterwards.');
     await this.prisma.$transaction(async (tx) => {
-      await tx.partner.update({
+      const saved = await tx.partner.update({
         where: { id },
         data: {
           registeredName: input.registered_name,
@@ -345,6 +360,8 @@ export class PartnersService implements OnModuleInit {
           riskClassification: input.risk_classification,
         },
       });
+      const numberChanged = saved.registrationNumber.trim().toUpperCase() !== p.registrationNumber.trim().toUpperCase();
+      if (input.cac_check_id || numberChanged) await this.checks.linkToPartner(tx, id, input, saved, numberChanged, actor);
       await this.audit.record(actor, { action: 'partner.updated', resourceType: 'PARTNER', resourceId: id, partnerId: id, before: this.presentPartner(p), after: input }, tx);
     });
     return { ok: true };
@@ -532,21 +549,30 @@ export class PartnersService implements OnModuleInit {
 
   async addVendor(partnerId: string, body: unknown, actor: Actor) {
     const input = vendorInputSchema.parse(body);
-    const v = await this.prisma.vendor.create({
-      data: { partnerId, environment: this.config.PLATFORM_ENVIRONMENT, vendorReference: input.vendor_reference, name: input.name, registrationNumber: input.registration_number, categories: input.categories.map((c) => c.toLowerCase()) },
+    const v = await this.prisma.$transaction(async (tx) => {
+      const created = await tx.vendor.create({
+        data: { partnerId, environment: this.config.PLATFORM_ENVIRONMENT, vendorReference: input.vendor_reference, name: input.name, registrationNumber: input.registration_number || null, categories: input.categories.map((c) => c.toLowerCase()) },
+      });
+      await this.checks.linkToVendor(tx, created.id, partnerId, input, { registrationNumber: created.registrationNumber, name: created.name }, actor);
+      await this.audit.record(actor, { action: 'vendor.created', resourceType: 'VENDOR', resourceId: created.id, partnerId, after: input }, tx);
+      return created;
     });
-    await this.audit.record(actor, { action: 'vendor.created', resourceType: 'VENDOR', resourceId: v.id, partnerId, after: input });
     return { id: v.id };
   }
 
   async addSettlementAccount(partnerId: string, vendorId: string, body: unknown, actor: Actor) {
     const input = settlementAccountSchema.parse(body);
-    const vendor = await this.prisma.vendor.findFirst({ where: { id: vendorId, partnerId } });
+    const vendor = await this.prisma.vendor.findFirst({ where: { id: vendorId, partnerId }, include: { partner: { select: { registrationNumber: true } } } });
     if (!vendor) throw new AppError('NOT_FOUND');
     const enquiry = await this.providers.call(this.config.PLATFORM_ENVIRONMENT, 'NAME_ENQUIRY', 'resolve', { correlationId: actor.correlationId ?? 'x' }, () =>
       this.providers.for(this.config.PLATFORM_ENVIRONMENT).nameEnquiry.resolve(input.bank_code, input.account_number, { correlationId: actor.correlationId ?? 'x' }),
     );
     const verified = !!enquiry;
+    // CAC name check, next to the bank name enquiry: the bank's account name against the CAC name.
+    // Evidence for the approver only — it never blocks the account.
+    const cac = verified
+      ? await this.checks.checkAccountName({ registrationNumber: vendor.registrationNumber ?? (vendor.isPartnerItself ? vendor.partner.registrationNumber : null), accountName: enquiry.accountName, vendorId }, actor)
+      : { match: 'NOT_CHECKED' as const, cacName: null, message: null, checkId: null };
     const acct = await this.prisma.$transaction(async (tx) => {
       const a = await tx.vendorSettlementAccount.create({
         data: {
@@ -559,15 +585,18 @@ export class PartnersService implements OnModuleInit {
           verificationStatus: verified ? 'VERIFIED' : 'MISMATCH',
           verifiedName: enquiry?.accountName ?? null,
           verifiedAt: verified ? new Date() : null,
+          cacNameMatch: cac.match,
+          cacName: cac.cacName,
         },
       });
-      await this.audit.record(actor, { action: 'vendor.settlement_account_added', resourceType: 'VENDOR_SETTLEMENT_ACCOUNT', resourceId: a.id, partnerId, after: { bank: input.bank_name, account: a.accountNumberMasked, verified } }, tx);
+      if (cac.checkId) await tx.businessVerification.update({ where: { id: cac.checkId }, data: { settlementAccountId: a.id } });
+      await this.audit.record(actor, { action: 'vendor.settlement_account_added', resourceType: 'VENDOR_SETTLEMENT_ACCOUNT', resourceId: a.id, partnerId, after: { bank: input.bank_name, account: a.accountNumberMasked, verified, cac_name_match: cac.match } }, tx);
       if (verified) {
         await this.approvals.create(tx, { type: 'VENDOR_ACCOUNT', resourceType: 'VENDOR_SETTLEMENT_ACCOUNT', resourceId: a.id, partnerId, payload: { vendorId }, summary: `Settlement account ${a.accountNumberMasked} (${input.bank_name}) for ${vendor.name}` }, actor);
       }
       return a;
     });
-    return { id: acct.id, verification_status: acct.verificationStatus, verified_name: acct.verifiedName };
+    return { id: acct.id, verification_status: acct.verificationStatus, verified_name: acct.verifiedName, cac_name_match: acct.cacNameMatch, cac_name: acct.cacName, cac_message: cac.message };
   }
 
   async activePolicyRules() {

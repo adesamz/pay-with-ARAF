@@ -1,13 +1,14 @@
 'use client';
 
 import { useState, type FormEvent, type ReactNode } from 'react';
-import { Alert, Badge, Button, Checkbox, DataTable, EmptyState, Field, Input, Select, StatusBadge, Textarea, cn, formatNaira } from '@araf/ui';
+import { Alert, Badge, Button, Checkbox, DataTable, EmptyState, Field, Input, Select, StatusBadge, Textarea, cn, formatDateTime, formatNaira } from '@araf/ui';
 import { api } from '@/lib/api';
 import { fieldErrors, toInt } from '@/lib/forms';
 import { useSession } from '@/lib/session';
 import { POLICY_TENORS } from '@/lib/labels';
 import { ActionDialog, ErrorAlert, Mono, useToast } from './common';
 import { Icon } from './icons';
+import { CacNumberInput, cacHint, fromCacHint, useCacLookup, type CacLookupResponse } from './cac-lookup';
 
 // ---- Types -----------------------------------------------------------------------------------
 
@@ -36,8 +37,10 @@ export interface PartnerConfig {
   created_at: string;
 }
 
-export interface SettlementAccount { id: string; bank_name: string; bank_code: string; account_number_masked: string; account_name: string; verified_name: string | null; verification_status: string; status: string }
-export interface Vendor { id: string; vendor_reference: string; name: string; categories: string[]; status: string; is_partner_itself: boolean; settlement_accounts: SettlementAccount[] }
+export interface SettlementAccount { id: string; bank_name: string; bank_code: string; account_number_masked: string; account_name: string; verified_name: string | null; verification_status: string; cac_name_match?: 'NOT_CHECKED' | 'MATCH' | 'MISMATCH' | 'UNAVAILABLE'; cac_name?: string | null; status: string }
+/** The CAC line in the review: result, date, who ran it, and fields saved with a value different from CAC's. */
+export interface CacCheckLine { check_id: string; outcome: string; confirmed: boolean | null; cac_name: string | null; cac_status: string | null; checked_at: string; checked_by: string | null; number: string; fields_changed: string[]; source: string }
+export interface Vendor { id: string; vendor_reference: string; name: string; categories: string[]; status: string; is_partner_itself: boolean; registration_number?: string | null; cac_status?: string; cac_check?: CacCheckLine | null; settlement_accounts: SettlementAccount[] }
 
 export interface PartnerDetail {
   id: string;
@@ -57,6 +60,9 @@ export interface PartnerDetail {
   technical_contact_name: string | null;
   technical_contact_email: string | null;
   risk_classification: string;
+  entity_type?: string | null;
+  cac_status?: string;
+  cac_check?: CacCheckLine | null;
   status: string;
   created_at: string;
   configurations: PartnerConfig[];
@@ -74,6 +80,10 @@ export interface PartnerDetail {
 // ---- Partner details -----------------------------------------------------------------------
 
 type PartnerInput = Record<string, string>;
+
+/** Fields a confirmed CAC answer may fill (only when empty). Trading name, website, partner type, risk and contacts are never touched. */
+const CAC_FIELDS = ['registered_name', 'business_type', 'business_address', 'business_category'] as const;
+type CacField = (typeof CAC_FIELDS)[number];
 
 const PARTNER_FIELDS: Array<{ key: string; label: string; required?: boolean; type?: string; hint?: string; span?: boolean; autoComplete?: string }> = [
   { key: 'registered_name', label: 'Registered name', required: true },
@@ -101,12 +111,43 @@ export function PartnerDetailsForm({ initial, onSaved, submitLabel, partnerId }:
   const [error, setError] = useState<unknown>(null);
   const errs = fieldErrors(error);
   const toast = useToast();
+  // CAC lookup in the CAC registration number field. CAC's values for the fields it can fill, once confirmed.
+  const cac = useCacLookup({ initialNumber: initial?.registration_number, initiallyChecked: initial?.cac_status === 'VERIFIED' });
+  const [cacValues, setCacValues] = useState<Partial<Record<CacField, string>>>({});
+  const [typeFromPrefix, setTypeFromPrefix] = useState<string | null>(null);
+  const onLookup = (r: CacLookupResponse) => {
+    setCacValues({});
+    // Business type from the number's prefix fills the existing Business type box when it is empty.
+    if (r.prefix_type_label && !v.business_type.trim()) {
+      setV((cur) => (cur.business_type.trim() ? cur : { ...cur, business_type: r.prefix_type_label! }));
+      setTypeFromPrefix(r.prefix_type_label);
+    }
+  };
+  const answerCac = (yes: boolean) => {
+    cac.setAnswer(yes);
+    const b = cac.result?.business;
+    if (!yes || !b) return setCacValues({});
+    const values: Partial<Record<CacField, string>> = { registered_name: b.name, business_address: b.address };
+    if (b.entity_type_label) values.business_type = b.entity_type_label;
+    if (b.category) values.business_category = b.category;
+    setCacValues(values);
+    // Fill only the empty fields (a type filled from the prefix counts as empty). Nothing typed is overwritten.
+    setV((cur) => {
+      const next = { ...cur };
+      for (const [k, val] of Object.entries(values) as Array<[CacField, string]>) {
+        if (!val) continue;
+        if (!cur[k].trim() || (k === 'business_type' && typeFromPrefix && cur[k] === typeFromPrefix)) next[k] = val;
+      }
+      return next;
+    });
+  };
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     setBusy(true);
     setError(null);
-    const body: Record<string, string> = {};
+    const body: Record<string, string | boolean> = {};
     for (const [k, val] of Object.entries(v)) if (val.trim() !== '') body[k] = val.trim();
+    Object.assign(body, cac.linkFor(v.registration_number));
     try {
       if (partnerId) {
         await api.post(`/api/admin/partners/${partnerId}`, body);
@@ -141,11 +182,21 @@ export function PartnerDetailsForm({ initial, onSaved, submitLabel, partnerId }:
             </Select>
           )}
         </Field>
-        {PARTNER_FIELDS.map((f) => (
-          <Field key={f.key} label={f.label} required={f.required} hint={f.hint} error={errs[f.key]} className={f.span ? 'sm:col-span-2' : undefined}>
-            {(ids) => <Input id={ids.id} type={f.type ?? 'text'} autoComplete={f.autoComplete ?? 'off'} aria-describedby={ids.describedBy} aria-invalid={ids.invalid} value={v[f.key]} onChange={(e) => setV({ ...v, [f.key]: e.target.value })} />}
-          </Field>
-        ))}
+        {PARTNER_FIELDS.map((f) => {
+          const isNumber = f.key === 'registration_number';
+          const hint = isNumber ? cacHint(cac, f.hint, answerCac) : CAC_FIELDS.includes(f.key as CacField) ? fromCacHint(cacValues[f.key as CacField], v[f.key], f.hint) : f.hint;
+          return (
+            <Field key={f.key} label={f.label} required={f.required} hint={hint} error={errs[f.key]} className={f.span ? 'sm:col-span-2' : undefined}>
+              {(ids) =>
+                isNumber ? (
+                  <CacNumberInput lookup={cac} value={v.registration_number} onChange={(val) => setV((cur) => ({ ...cur, registration_number: val }))} onFound={onLookup} inputProps={{ id: ids.id, 'aria-describedby': ids.describedBy, 'aria-invalid': ids.invalid, autoComplete: 'off' }} />
+                ) : (
+                  <Input id={ids.id} type={f.type ?? 'text'} autoComplete={f.autoComplete ?? 'off'} aria-describedby={ids.describedBy} aria-invalid={ids.invalid} value={v[f.key]} onChange={(e) => setV({ ...v, [f.key]: e.target.value })} />
+                )
+              }
+            </Field>
+          );
+        })}
       </div>
       <div aria-live="assertive">{error ? <ErrorAlert error={error} title="Partner details not saved" /> : null}</div>
       <div className="flex justify-end"><Button type="submit" loading={busy}>{submitLabel}</Button></div>
@@ -359,7 +410,7 @@ export function VendorManager({ partner, onChanged }: { partner: Pick<PartnerDet
   const manage = can('vendor.manage');
   const [addVendor, setAddVendor] = useState(false);
   const [accountFor, setAccountFor] = useState<Vendor | null>(null);
-  const [result, setResult] = useState<{ vendor: string; verification_status: string; verified_name: string | null } | null>(null);
+  const [result, setResult] = useState<AccountResult | null>(null);
 
   return (
     <div className="space-y-4">
@@ -378,6 +429,7 @@ export function VendorManager({ partner, onChanged }: { partner: Pick<PartnerDet
           {result.verification_status === 'VERIFIED'
             ? `The account for ${result.vendor} was sent to the Approvals inbox. It cannot receive payments until a checker approves it.`
             : `The account for ${result.vendor} was recorded as MISMATCH and was not submitted for approval. Check the account number and name with the vendor.`}
+          {result.cac_message && <span className="mt-1 block">{result.cac_message}{result.cac_name ? ` CAC name: ${result.cac_name}.` : ''}</span>}
         </Alert>
       )}
       {partner.vendors.length === 0 ? (
@@ -392,7 +444,7 @@ export function VendorManager({ partner, onChanged }: { partner: Pick<PartnerDet
                   <StatusBadge status={v.status} />
                   {v.is_partner_itself && <Badge tone="info">Partner itself</Badge>}
                 </p>
-                <p className="mt-0.5 text-xs text-muted"><Mono>{v.vendor_reference}</Mono>{v.categories.length ? ` · ${v.categories.join(', ')}` : ''}</p>
+                <p className="mt-0.5 text-xs text-muted"><Mono>{v.vendor_reference}</Mono>{v.categories.length ? ` · ${v.categories.join(', ')}` : ''}{v.cac_status && v.cac_status !== 'NOT_CHECKED' ? ` · ${cacStatusLabel(v.cac_status)}` : ''}</p>
               </div>
               {manage && <Button size="sm" variant="secondary" onClick={() => setAccountFor(v)}>{Icon.plus()} Settlement account</Button>}
             </div>
@@ -406,7 +458,7 @@ export function VendorManager({ partner, onChanged }: { partner: Pick<PartnerDet
                 { key: 'bank', header: 'Bank', cell: (a) => <span>{a.bank_name} <span className="text-subtle">({a.bank_code})</span></span> },
                 { key: 'acct', header: 'Account', cell: (a) => <Mono>{a.account_number_masked}</Mono> },
                 { key: 'name', header: 'Account name', cell: (a) => a.account_name },
-                { key: 'ne', header: 'Name enquiry', cell: (a) => <span className="flex flex-col"><StatusBadge status={a.verification_status} />{a.verified_name && <span className="mt-0.5 text-2xs text-muted">{a.verified_name}</span>}</span> },
+                { key: 'ne', header: 'Name enquiry', cell: (a) => <span className="flex flex-col"><StatusBadge status={a.verification_status} />{a.verified_name && <span className="mt-0.5 text-2xs text-muted">{a.verified_name}</span>}{a.cac_name_match === 'MATCH' && <span className="mt-0.5 text-2xs text-success">Matches CAC name</span>}{a.cac_name_match === 'MISMATCH' && <span className="mt-0.5 text-2xs text-danger">Differs from CAC name{a.cac_name ? `: ${a.cac_name}` : ''}</span>}</span> },
                 { key: 'st', header: 'Approval', cell: (a) => <StatusBadge status={a.status} label={a.status === 'PENDING_APPROVAL' ? 'Awaiting checker' : undefined} /> },
               ]}
             />
@@ -424,6 +476,14 @@ function AddVendorDialog({ open, partnerId, onClose, onDone }: { open: boolean; 
   const [name, setName] = useState('');
   const [reg, setReg] = useState('');
   const [cats, setCats] = useState('');
+  const cac = useCacLookup();
+  const [cacName, setCacName] = useState<string | undefined>(undefined);
+  const answerCac = (yes: boolean) => {
+    cac.setAnswer(yes);
+    const b = cac.result?.business;
+    setCacName(yes && b ? b.name : undefined);
+    if (yes && b && !name.trim()) setName(b.name);
+  };
   return (
     <ActionDialog
       open={open}
@@ -432,16 +492,18 @@ function AddVendorDialog({ open, partnerId, onClose, onDone }: { open: boolean; 
       description="Vendors supply goods sold through the partner. Each needs an approved settlement account before it can be paid."
       confirmLabel="Add vendor"
       validate={() => (!/^[A-Za-z0-9._-]{1,64}$/.test(ref) ? 'Vendor reference: letters, numbers, dot, dash or underscore (max 64).' : !name.trim() ? 'Vendor name is required.' : !cats.trim() ? 'Add at least one category.' : null)}
-      onConfirm={() => api.post(`/api/admin/partners/${partnerId}/vendors`, { vendor_reference: ref.trim(), name: name.trim(), registration_number: reg.trim() || undefined, categories: cats.split(',').map((c) => c.trim()).filter(Boolean) })}
+      onConfirm={() => api.post(`/api/admin/partners/${partnerId}/vendors`, { vendor_reference: ref.trim(), name: name.trim(), registration_number: reg.trim() || undefined, categories: cats.split(',').map((c) => c.trim()).filter(Boolean), ...cac.linkFor(reg) })}
       successMessage="Vendor added"
-      onDone={() => { setRef(''); setName(''); setReg(''); setCats(''); onDone(); }}
+      onDone={() => { setRef(''); setName(''); setReg(''); setCats(''); setCacName(undefined); cac.onNumberChange(''); onDone(); }}
     >
       <div className="grid gap-4 sm:grid-cols-2">
         <Field label="Vendor reference" required hint="The partner’s identifier, used in cart items.">
           {(ids) => <Input id={ids.id} aria-describedby={ids.describedBy} value={ref} onChange={(e) => setRef(e.target.value)} placeholder="VENDOR-LAGOS-01" />}
         </Field>
-        <Field label="Vendor name" required>{(ids) => <Input id={ids.id} value={name} onChange={(e) => setName(e.target.value)} />}</Field>
-        <Field label="Registration number">{(ids) => <Input id={ids.id} value={reg} onChange={(e) => setReg(e.target.value)} />}</Field>
+        <Field label="Vendor name" required hint={fromCacHint(cacName, name)}>{(ids) => <Input id={ids.id} aria-describedby={ids.describedBy} value={name} onChange={(e) => setName(e.target.value)} />}</Field>
+        <Field label="Registration number" hint={cacHint(cac, undefined, answerCac)}>
+          {(ids) => <CacNumberInput lookup={cac} value={reg} onChange={(val) => { setReg(val); setCacName(undefined); }} inputProps={{ id: ids.id, 'aria-describedby': ids.describedBy, autoComplete: 'off' }} />}
+        </Field>
         <Field label="Categories" required hint="Comma separated, e.g. laptops, smartphones">
           {(ids) => <Input id={ids.id} aria-describedby={ids.describedBy} value={cats} onChange={(e) => setCats(e.target.value)} />}
         </Field>
@@ -450,7 +512,21 @@ function AddVendorDialog({ open, partnerId, onClose, onDone }: { open: boolean; 
   );
 }
 
-function AddAccountDialog({ vendor, partnerId, onClose, onDone }: { vendor: Vendor | null; partnerId: string; onClose: () => void; onDone: (r: { vendor: string; verification_status: string; verified_name: string | null }) => void }) {
+type AccountResult = { vendor: string; verification_status: string; verified_name: string | null; cac_name_match?: string; cac_name?: string | null; cac_message?: string | null };
+
+/** Plain label for a partner's or vendor's CAC status. */
+export function cacStatusLabel(status: string | undefined | null): string {
+  switch (status) {
+    case 'VERIFIED': return 'CAC verified';
+    case 'NOT_CONFIRMED': return 'CAC result not confirmed by officer';
+    case 'NOT_FOUND': return 'Not found on CAC';
+    case 'INACTIVE': return 'Not active on CAC';
+    case 'UNAVAILABLE': return 'CAC unavailable — re-check later';
+    default: return 'Not checked with CAC';
+  }
+}
+
+function AddAccountDialog({ vendor, partnerId, onClose, onDone }: { vendor: Vendor | null; partnerId: string; onClose: () => void; onDone: (r: AccountResult) => void }) {
   const [code, setCode] = useState('');
   const [bank, setBank] = useState('');
   const [acct, setAcct] = useState('');
@@ -463,9 +539,9 @@ function AddAccountDialog({ vendor, partnerId, onClose, onDone }: { vendor: Vend
       description="A name enquiry runs immediately. Verified accounts are sent to the Approvals inbox; mismatches are recorded and not submitted."
       confirmLabel="Verify and submit"
       validate={() => (!/^\d{3,6}$/.test(code) ? 'Bank code must be 3–6 digits.' : !bank.trim() ? 'Bank name is required.' : !/^\d{10}$/.test(acct) ? 'Account number must be exactly 10 digits (NUBAN).' : !name.trim() ? 'Account name is required.' : null)}
-      onConfirm={() => api.post<{ id: string; verification_status: string; verified_name: string | null }>(`/api/admin/partners/${partnerId}/vendors/${vendor!.id}/settlement-accounts`, { bank_code: code, bank_name: bank.trim(), account_number: acct, account_name: name.trim() })}
+      onConfirm={() => api.post<{ id: string; verification_status: string; verified_name: string | null; cac_name_match?: string; cac_name?: string | null; cac_message?: string | null }>(`/api/admin/partners/${partnerId}/vendors/${vendor!.id}/settlement-accounts`, { bank_code: code, bank_name: bank.trim(), account_number: acct, account_name: name.trim() })}
       successMessage={(r) => (r.verification_status === 'VERIFIED' ? 'Account verified and sent for approval' : 'Account recorded — name enquiry mismatch')}
-      onDone={(r) => { onDone({ vendor: vendor?.name ?? '', verification_status: r.verification_status, verified_name: r.verified_name }); setCode(''); setBank(''); setAcct(''); setName(''); }}
+      onDone={(r) => { onDone({ vendor: vendor?.name ?? '', verification_status: r.verification_status, verified_name: r.verified_name, cac_name_match: r.cac_name_match, cac_name: r.cac_name, cac_message: r.cac_message }); setCode(''); setBank(''); setAcct(''); setName(''); }}
     >
       <div className="grid gap-4 sm:grid-cols-2">
         <Field label="Bank code" required hint="CBN bank code, e.g. 058">{(ids) => <Input id={ids.id} inputMode="numeric" aria-describedby={ids.describedBy} value={code} onChange={(e) => setCode(e.target.value.replace(/\D/g, '').slice(0, 6))} />}</Field>
@@ -474,5 +550,23 @@ function AddAccountDialog({ vendor, partnerId, onClose, onDone }: { vendor: Vend
         <Field label="Account name" required hint="As provided by the vendor.">{(ids) => <Input id={ids.id} aria-describedby={ids.describedBy} value={name} onChange={(e) => setName(e.target.value)} />}</Field>
       </div>
     </ActionDialog>
+  );
+}
+
+const CAC_FIELD_LABELS: Record<string, string> = { registered_name: 'registered name', business_address: 'address', business_type: 'business type', business_category: 'category', name: 'name' };
+
+/** One line for the approval review: CAC result, date, who ran it, and any field changed from CAC's value. */
+export function CacReviewLine({ status, check }: { status?: string; check?: CacCheckLine | null }) {
+  if (!check) return <span className="text-muted">{cacStatusLabel(status)}</span>;
+  const changed = check.fields_changed.map((f) => CAC_FIELD_LABELS[f] ?? f);
+  return (
+    <span>
+      {cacStatusLabel(status)}
+      {check.cac_name ? ` — ${check.cac_name}` : ''}
+      <span className="block text-xs text-muted">
+        {formatDateTime(check.checked_at)}{check.checked_by ? ` · by ${check.checked_by}` : ''} · {check.number}
+        {changed.length ? ` · changed from CAC’s value: ${changed.join(', ')}` : ''}
+      </span>
+    </span>
   );
 }

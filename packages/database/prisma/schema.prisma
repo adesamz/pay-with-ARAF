@@ -293,6 +293,10 @@ model Partner {
   agreementAcceptedAt   DateTime?
   /// Partner-side (partner portal) settings set by the Super Admin and approved under maker-checker (null = defaults).
   portalSettings        Json?
+  /// CAC entity type confirmed by the business check (COMPANY, BUSINESS_NAME, …); null until checked.
+  entityType            String?
+  /// NOT_CHECKED | VERIFIED | NOT_CONFIRMED | NOT_FOUND | INACTIVE | UNAVAILABLE
+  cacStatus             String                 @default("NOT_CHECKED")
   createdById           String?
   createdAt             DateTime               @default(now())
   updatedAt             DateTime               @updatedAt
@@ -303,6 +307,7 @@ model Partner {
   webhookEndpoints      WebhookEndpoint[]
   vendors               Vendor[]
   statusHistory         PartnerStatusHistory[]
+  businessVerifications BusinessVerification[]
 
   @@map("partners")
 }
@@ -426,8 +431,12 @@ model Vendor {
   categories         String[]
   status             String                     @default("PENDING") // PENDING | APPROVED | SUSPENDED
   isPartnerItself    Boolean                    @default(false)
+  entityType         String?
+  /// NOT_CHECKED | VERIFIED | NOT_CONFIRMED | NOT_FOUND | INACTIVE | UNAVAILABLE
+  cacStatus          String                     @default("NOT_CHECKED")
   createdAt          DateTime                   @default(now())
   settlementAccounts VendorSettlementAccount[]
+  businessVerifications BusinessVerification[]
 
   @@unique([partnerId, environment, vendorReference])
   @@map("vendors")
@@ -445,12 +454,51 @@ model VendorSettlementAccount {
   verificationStatus     String    @default("UNVERIFIED") // UNVERIFIED | VERIFIED | MISMATCH
   verifiedName           String?
   verifiedAt             DateTime?
+  /// Bank account name vs the CAC name: NOT_CHECKED | MATCH | MISMATCH | UNAVAILABLE. Evidence only; never blocks.
+  cacNameMatch           String    @default("NOT_CHECKED")
+  cacName                String?
   status                 String    @default("PENDING_APPROVAL") // PENDING_APPROVAL | ACTIVE | SUSPENDED | REJECTED
   approvalId             String?
   createdAt              DateTime  @default(now())
 
   @@index([vendorId, status])
   @@map("vendor_settlement_accounts")
+}
+
+/// One CAC business check (lookup by number, or settlement account name check). Company details only.
+model BusinessVerification {
+  id                  String      @id @default(uuid())
+  environment         Environment
+  kind                String // LOOKUP | NAME_MATCH
+  /// Digits sent to CAC; `numberAsTyped` keeps the officer's input (e.g. "RC-1234567").
+  number              String
+  numberAsTyped       String
+  /// FOUND | NOT_FOUND | INVALID_NUMBER | UNAVAILABLE | ACCOUNT_PROBLEM | MATCH | MISMATCH
+  outcome             String
+  /// ACTIVE | INACTIVE | UNKNOWN (LOOKUP found only)
+  businessStatus      String?
+  /// Minimal copy of what CAC returned: name, type, address, status, registration date, line of business.
+  result              Json?
+  /// NAME_MATCH: the bank account name compared with CAC's name.
+  nameChecked         String?
+  provider            String
+  partnerId           String?
+  partner             Partner?    @relation(fields: [partnerId], references: [id])
+  vendorId            String?
+  vendor              Vendor?     @relation(fields: [vendorId], references: [id])
+  settlementAccountId String?
+  /// Officer's answer to "Is this your business?" (LOOKUP).
+  confirmed           Boolean?
+  /// Fields saved with a value different from CAC's, e.g. ["registered_name"].
+  fieldsChanged       String[]    @default([])
+  actorId             String?
+  actorName           String?
+  createdAt           DateTime    @default(now())
+
+  @@index([environment, kind, number, createdAt])
+  @@index([partnerId])
+  @@index([vendorId])
+  @@map("business_verifications")
 }
 
 // ---------------------------------------------------------------------------

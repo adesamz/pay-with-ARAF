@@ -8,6 +8,7 @@ import { AuditService } from '../common/core.services';
 import { Ctx, Staff, type AuthedRequest } from '../auth/auth.guard';
 import { ApprovalsService } from '../approvals/approvals.service';
 import { PartnersService } from '../partners/partners.service';
+import { BusinessChecksService } from '../partners/business-checks.service';
 import { ReviewsService } from '../credit/reviews.service';
 import { ArafService } from '../araf/araf.service';
 import { OperationsService } from '../operations/operations.service';
@@ -35,6 +36,7 @@ export class AdminController {
     private readonly arafReports: ArafReportingService,
     private readonly fees: FeesService,
     private readonly cards: BackupCardService,
+    private readonly businessChecks: BusinessChecksService,
     @Inject(CONFIG) private readonly config: AppConfig,
   ) {}
 
@@ -148,6 +150,14 @@ export class AdminController {
   @Staff('partner.create')
   proposeConfig(@Param('id') id: string, @Body() body: unknown, @Ctx() req: AuthedRequest) {
     return this.partners.proposeConfiguration(id, body, req.actor);
+  }
+
+  /** CAC lookup from the CAC registration number field: number in, business out. Bank staff only. */
+  @Post('business-checks/lookup')
+  @HttpCode(200)
+  @Staff('vendor.manage')
+  lookupBusiness(@Body() body: unknown, @Ctx() req: AuthedRequest) {
+    return this.businessChecks.lookup(body, req.actor);
   }
 
   @Post('partners/:id/vendors')

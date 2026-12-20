@@ -6,7 +6,7 @@ import { useEffect, useState } from 'react';
 import { Alert, Button, Card, CardHeader, LoadingBlock, PageHeader, StatusBadge, Stepper } from '@araf/ui';
 import { useApi } from '@/lib/hooks';
 import { ActionDialog, ErrorAlert, Guard, Mono } from '@/components/common';
-import { ConfigForm, ConfigSummary, PartnerDetailsForm, VendorManager, type PartnerDetail } from '@/components/partner-forms';
+import { CacReviewLine, ConfigForm, ConfigSummary, PartnerDetailsForm, VendorManager, type PartnerDetail } from '@/components/partner-forms';
 import { api } from '@/lib/api';
 import { useSession } from '@/lib/session';
 import { Icon } from '@/components/icons';
@@ -100,6 +100,7 @@ function Wizard() {
               {[['Trading name', p.trading_name], ['Registered name', p.registered_name], ['Type', p.partner_type], ['Registration', p.registration_number], ['Contact', `${p.contact_name} · ${p.contact_email}`], ['Risk', p.risk_classification]].map(([k, v]) => (
                 <div key={k} className="flex justify-between gap-4 border-b border-border pb-2 last:border-0"><dt className="text-muted">{k}</dt><dd className="text-right">{v}</dd></div>
               ))}
+              <div className="flex justify-between gap-4 pt-1"><dt className="text-muted">CAC</dt><dd className="text-right"><CacReviewLine status={p.cac_status} check={p.cac_check} /></dd></div>
             </dl>
           </Card>
           <Card>
