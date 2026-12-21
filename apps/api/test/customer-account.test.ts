@@ -248,6 +248,10 @@ describe('ARAF customer accounts', () => {
     const m = await accounts.adminMetrics({});
     expect(m.total_registered_customers).toBeGreaterThanOrEqual(2);
     expect(Object.keys(m.definitions).length).toBeGreaterThan(5);
-    expect(JSON.stringify(m)).not.toMatch(/bvn|firstName/i);
+    // The figures must carry no customer data. `definitions` is fixed explanatory text (it may say
+    // "BVN" when describing how accounts are verified), so it is checked separately.
+    const { definitions, ...figures } = m;
+    expect(JSON.stringify(figures)).not.toMatch(/bvn|firstName/i);
+    expect(Object.values(definitions).every((d) => typeof d === 'string' && d.length > 0)).toBe(true);
   });
 });
