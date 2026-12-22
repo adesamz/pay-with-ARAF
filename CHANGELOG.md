@@ -9,6 +9,9 @@
   invoice check and booking, vendor payment (officer raises it, approver approves it, the sandbox payment
   simulator confirms it), possession. Both actors are labelled "(simulated)" in audit, history and approvals.
   Never signs, consents or confirms equity for anyone; leaves anything raised by real staff to real staff.
+- One account per BVN (Dear & Daily checkouts): after the BVN-phone code, the signed-in Pay with ARAF account is
+  linked to that BVN's customer (and its Dear & Daily sign-in too, which offer acceptance checks). A BVN already on
+  another account (`BVN_LINKED_TO_OTHER_ACCOUNT`) or a second BVN on one account (`ACCOUNT_HAS_OTHER_BVN`) is refused.
 - The order ends with `goods.release_authorized` and a release record with `simulated: true`, `livemode: false`.
 - Config refuses the switch in production, with live operations, with ARAF/SeedFi/Periculum connected, or with a
   non-test Paystack key. Test `test/demo-financing.test.ts` (Dear & Daily handoff → simulated release).

@@ -590,6 +590,9 @@ export class JourneyService {
     const bvn = this.crypto.decrypt(verification.bvnEncrypted, `idv:${applicationId}`);
     const firstName = this.crypto.decrypt(verification.firstNameEnc!, `idv:${applicationId}`);
     const lastName = this.crypto.decrypt(verification.lastNameEnc!, `idv:${applicationId}`);
+    // Dear & Daily checkouts: the signed-in Pay with ARAF account this checkout belongs to (checked to match it).
+    const ddSession = await this.prisma.checkoutSession.findUniqueOrThrow({ where: { id: app.checkoutSessionId }, include: { order: true } });
+    const portal = await this.assertDdPortalIdentity(ddSession as any, req, null);
 
     app = await this.prisma.$transaction(async (tx) => {
       const locked = await this.ctx.lockApplication(tx, applicationId);
@@ -598,6 +601,23 @@ export class JourneyService {
         create: { environment: locked.environment, bvnHash: verification.bvnHash, bvnEncrypted: this.crypto.encrypt(bvn, `customer-bvn`), bvnLast4: bvn.slice(-4), firstName, lastName, phoneMasked: verification.phoneMasked },
         update: { firstName, lastName, phoneMasked: verification.phoneMasked },
       });
+      if (portal) {
+        // One account per BVN: a BVN belongs to one Pay with ARAF account, and an account to one BVN. Checked only
+        // after the BVN-phone code proved the shopper holds the BVN, so nobody learns whether a BVN is in use.
+        const owner = await tx.customerPortalAccount.findUnique({ where: { customerId: customer.id }, select: { id: true } });
+        if (owner && owner.id !== portal.portalAccountId) {
+          await this.audit.record(req.actor, { action: 'customer.bvn_linked_to_other_account', resourceType: 'CUSTOMER_PORTAL_ACCOUNT', resourceId: portal.portalAccountId, outcome: 'DENIED' });
+          throw new AppError('BVN_LINKED_TO_OTHER_ACCOUNT');
+        }
+        if (portal.customerId && portal.customerId !== customer.id) {
+          await this.audit.record(req.actor, { action: 'customer.account_has_other_bvn', resourceType: 'CUSTOMER_PORTAL_ACCOUNT', resourceId: portal.portalAccountId, outcome: 'DENIED' });
+          throw new AppError('ACCOUNT_HAS_OTHER_BVN');
+        }
+        await tx.customerPortalAccount.update({ where: { id: portal.portalAccountId }, data: { customerId: customer.id } });
+        // The Dear & Daily sign-in of this account now belongs to the verified customer too (checked at offer acceptance).
+        await tx.customerExternalIdentity.updateMany({ where: { portalAccountId: portal.portalAccountId, provider: DD_PROVIDER }, data: { customerId: customer.id } });
+        await this.audit.record(req.actor, { action: 'customer.portal_account_linked', resourceType: 'CUSTOMER_PORTAL_ACCOUNT', resourceId: portal.portalAccountId, after: { bvn: `•••••••${bvn.slice(-4)}` } }, tx);
+      }
       await tx.identityVerification.update({ where: { id: verification.id }, data: { status: 'VERIFIED', verifiedAt: new Date() } });
       await tx.customerSession.update({ where: { id: req.customer!.sessionId }, data: { authenticated: true, lastActivityAt: new Date() } });
       await this.closeOtherSessions(tx, applicationId, req.customer!.sessionId);

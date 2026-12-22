@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, generateKeyPairSync, sign } from 'node:crypto';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import request from 'supertest';
@@ -17,10 +17,16 @@ const CLIENT_ID = 'pay-with-araf-checkout';
 const CALLBACK = 'http://localhost:3001/api/customer/auth/dear-daily/callback';
 const ddRef = (ddUserId: string) => createHash('sha256').update(`dd-customer:${ddUserId}`).digest('hex');
 const GOOD = { bvn: '22200000001', dob: '1990-04-12' };
+const GOOD_NEW = { bvn: '22200000002' };
+// Dear & Daily's purchase-token keys (the live server checks every Dear & Daily order with them at offer acceptance).
+const { privateKey: ddPrivate, publicKey: ddPublic } = generateKeyPairSync('ed25519');
+const DD_PUBLIC_DER_B64 = ddPublic.export({ type: 'spki', format: 'der' }).toString('base64');
+const DD_PURCHASE_SECRET = 'dd-purchase-secret-0123456789abcdef0123';
 
 class FakeDearDaily {
   server!: Server;
   codes = new Map<string, { id: string; email: string; name: string }>();
+  orders = new Map<string, { order: string; userId: string; amountKobo: number }>();
   get url() {
     return `http://127.0.0.1:${(this.server.address() as AddressInfo).port}`;
   }
@@ -30,6 +36,17 @@ class FakeDearDaily {
       req.on('data', (c) => (body += c));
       req.on('end', () => {
         res.setHeader('Content-Type', 'application/json');
+        const url = new URL(req.url ?? '/', 'http://dd');
+        if (req.method === 'GET' && url.pathname === '/api/araf/purchase/token') {
+          // Dear & Daily signs a fresh purchase token for its own order (as src/app/api/araf/purchase/token does).
+          if (req.headers['x-araf-handoff-secret'] !== DD_PURCHASE_SECRET) return void ((res.statusCode = 401), res.end('{}'));
+          const o = this.orders.get(url.searchParams.get('order_reference') ?? '');
+          if (!o) return void ((res.statusCode = 404), res.end('{}'));
+          const iat = Math.floor(Date.now() / 1000);
+          const claims = { iss: 'dear-daily', aud: 'pay-with-araf', merchant_id: 'dear-daily', customer_ref: ddRef(o.userId), order_reference: o.order, amount_kobo: o.amountKobo, currency: 'NGN', transaction_id: `dd-order-${o.order}-${Date.now()}`, iat, exp: iat + 600 };
+          const payload = Buffer.from(JSON.stringify(claims)).toString('base64url');
+          return void res.end(JSON.stringify({ token: `${payload}.${sign(null, Buffer.from(payload), ddPrivate).toString('base64url')}` }));
+        }
         if (req.headers.authorization !== `Bearer ${SECRET}`) return void ((res.statusCode = 401), res.end('{}'));
         const user = this.codes.get((JSON.parse(body) as { code: string }).code);
         if (!user) return void ((res.statusCode = 400), res.end('{"error":"invalid_grant"}'));
@@ -40,7 +57,7 @@ class FakeDearDaily {
   }
 }
 
-const ENV = ['ARAF_DD_HANDOFF_EXCHANGE_URL', 'ARAF_DD_HANDOFF_SECRET', 'ARAF_DD_HANDOFF_CLIENT_ID', 'ARAF_DD_HANDOFF_CALLBACK_URL', 'CUSTOMER_FINANCING_ENABLED', 'SANDBOX_DEMO_FINANCING', 'SANDBOX_DEMO_STEP_DELAY_MS'] as const;
+const ENV = ['ARAF_DD_HANDOFF_EXCHANGE_URL', 'ARAF_DD_HANDOFF_SECRET', 'ARAF_DD_HANDOFF_CLIENT_ID', 'ARAF_DD_HANDOFF_CALLBACK_URL', 'CUSTOMER_FINANCING_ENABLED', 'SANDBOX_DEMO_FINANCING', 'SANDBOX_DEMO_STEP_DELAY_MS', 'DD_APP_URL', 'DD_ARAF_HANDOFF_SECRET', 'DD_ARAF_HANDOFF_PUBLIC_KEY'] as const;
 
 describe('Sandbox demo financing: Dear & Daily order to a simulated, verified release', () => {
   let h: Harness;
@@ -53,7 +70,7 @@ describe('Sandbox demo financing: Dear & Daily order to a simulated, verified re
     await dd.start();
     for (const k of ENV) saved[k] = process.env[k];
     // Only the demo switch: financing itself is NOT switched on separately.
-    Object.assign(process.env, { ARAF_DD_HANDOFF_EXCHANGE_URL: `${dd.url}/api/araf/handoff/exchange`, ARAF_DD_HANDOFF_SECRET: SECRET, ARAF_DD_HANDOFF_CLIENT_ID: CLIENT_ID, ARAF_DD_HANDOFF_CALLBACK_URL: CALLBACK, CUSTOMER_FINANCING_ENABLED: 'false', SANDBOX_DEMO_FINANCING: 'true', SANDBOX_DEMO_STEP_DELAY_MS: '0' });
+    Object.assign(process.env, { ARAF_DD_HANDOFF_EXCHANGE_URL: `${dd.url}/api/araf/handoff/exchange`, ARAF_DD_HANDOFF_SECRET: SECRET, ARAF_DD_HANDOFF_CLIENT_ID: CLIENT_ID, ARAF_DD_HANDOFF_CALLBACK_URL: CALLBACK, CUSTOMER_FINANCING_ENABLED: 'false', SANDBOX_DEMO_FINANCING: 'true', SANDBOX_DEMO_STEP_DELAY_MS: '0', DD_APP_URL: dd.url, DD_ARAF_HANDOFF_SECRET: DD_PURCHASE_SECRET, DD_ARAF_HANDOFF_PUBLIC_KEY: DD_PUBLIC_DER_B64 });
     h = await createHarness();
     mall = await onboardPartner(h, { name: 'Dear & Daily Demo' });
     const wh = await mall.portal.post('/api/partner-portal/webhooks', { url: h.receiver.url, events: [] });
@@ -69,6 +86,36 @@ describe('Sandbox demo financing: Dear & Daily order to a simulated, verified re
     }
   });
 
+  /** A Dear & Daily shopper signed in through Dear & Daily, on a new order of their own, with the checkout open. */
+  let n = 0;
+  async function shopperCheckout(user: { id: string; email: string; name: string }) {
+    const order = `DD-DEMO-${Date.now()}-${++n}`;
+    const created = await createCheckout(h, mall, { ...cart(order, 100_000), customer_reference: ddRef(user.id) });
+    expect(created.status, JSON.stringify(created.body)).toBe(201);
+    dd.orders.set(order, { order, userId: user.id, amountKobo: 100_000 * 100 });
+    const sessionId = created.body.session_id as string;
+    const base = `/api/checkout/sessions/${sessionId}`;
+    const code = `code-${user.id}-${n}-0123456789`;
+    dd.codes.set(code, user);
+    const agent = request.agent(h.http);
+    expect((await agent.post('/api/customer/auth/dear-daily/exchange').send({ code, state: 'state-0123456789abcdef', nonce: 'nonce-0123456789abcdef', redirect_uri: CALLBACK, client_id: CLIENT_ID })).status).toBe(200);
+    const open = await agent.post(`${base}/open`);
+    expect(open.status, JSON.stringify(open.body)).toBe(200);
+    const csrf = open.body.csrf_token as string;
+    const c: CustomerAgent = {
+      sessionId,
+      post: (path, body) => agent.post(`${base}${path}`).set('x-csrf-token', csrf).send(body as object),
+      get: (path) => agent.get(`${base}${path}`),
+      state: async () => (await agent.get(`${base}/state`)).body,
+    };
+    expect((await c.post('/consents', { consents: ['IDENTITY_VERIFICATION', 'CREDIT_ASSESSMENT', 'APPLICATION_PROCESSING'] })).status).toBe(200);
+    return { c, sessionId };
+  }
+  async function verifyBvn(x: { c: CustomerAgent; sessionId: string }, bvn: string, dob: string) {
+    expect((await x.c.post('/identity', { bvn, date_of_birth: dob })).status).toBe(200);
+    return x.c.post('/identity/otp', { code: await latestOtp(h, x.sessionId) });
+  }
+
   it('runs from the test BVN to a goods release Dear & Daily can verify', async () => {
     const user = { id: 'cccccccc-0000-4000-8000-00000000000c', email: 'demo.shopper@example.com', name: 'Demo Shopper' };
     const order = `DD-DEMO-${Date.now()}`;
@@ -77,6 +124,7 @@ describe('Sandbox demo financing: Dear & Daily order to a simulated, verified re
     const sessionId = created.body.session_id as string;
     const reference = created.body.application_reference as string;
     const base = `/api/checkout/sessions/${sessionId}`;
+    dd.orders.set(order, { order, userId: user.id, amountKobo: 100_000 * 100 });
 
     // Signed in through Dear & Daily, as the real panel is.
     dd.codes.set('code-demo-0123456789', user);
@@ -117,6 +165,10 @@ describe('Sandbox demo financing: Dear & Daily order to a simulated, verified re
     expect(sel.status, JSON.stringify(sel.body)).toBe(200);
     const acc = await c.post('/offers/accept', { offer_id: sel.body.offer.id, accept_terms: true });
     expect(acc.status, JSON.stringify(acc.body)).toBe(200);
+    // Dear & Daily's signed purchase token was fetched, verified against the linked account, and used once.
+    const tokens = await h.prisma.$queryRaw<Array<{ consumedAt: Date | null }>>`SELECT "consumedAt" FROM "dd_purchase_handoff_tokens" WHERE "orderReference" = ${order}`;
+    expect(tokens.length).toBe(1);
+    expect(tokens[0].consumedAt).not.toBeNull();
 
     // The demo officer takes the ARAF review through to approval (officer recommends, a different approver approves).
     await drain(h, 8);
@@ -166,6 +218,28 @@ describe('Sandbox demo financing: Dear & Daily order to a simulated, verified re
     const rel = await request(h.http).get(`/api/v1/releases/${released!.body.data.release_reference}`).set('Authorization', `Bearer ${mall.apiKey}`);
     expect(rel.body).toMatchObject({ status: 'AUTHORIZED', release_authorized: true, payment_status: 'CONFIRMED', simulated: true, livemode: false, merchant_order_reference: order });
   }, 180_000);
+
+  it('one account per BVN: a BVN already on another account, or a second BVN on one account, is refused', async () => {
+    const first = { id: 'dddddddd-0000-4000-8000-00000000000d', email: 'first@example.com', name: 'First Tester' };
+    const second = { id: 'eeeeeeee-0000-4000-8000-00000000000e', email: 'second@example.com', name: 'Second Tester' };
+    // First account takes the new-customer test BVN.
+    const a = await verifyBvn(await shopperCheckout(first), GOOD_NEW.bvn, '1993-09-03');
+    expect(a.status, JSON.stringify(a.body)).toBe(200);
+    // Another account, even with the right code for that BVN, cannot use it.
+    const b = await verifyBvn(await shopperCheckout(second), GOOD_NEW.bvn, '1993-09-03');
+    expect(b.status).toBe(409);
+    expect(b.body.error.code).toBe('BVN_LINKED_TO_OTHER_ACCOUNT');
+    // The first account cannot switch to a different BVN on a later order (GOOD.bvn belongs to the demo shopper).
+    const third = { id: 'ffffffff-0000-4000-8000-00000000000f', email: 'third@example.com', name: 'Third Tester' };
+    expect((await verifyBvn(await shopperCheckout(third), '22200000003', '1988-01-22')).status).toBe(200);
+    const again = await verifyBvn(await shopperCheckout(third), '22200000004', '1985-06-30');
+    expect(again.status).toBe(409);
+    expect(again.body.error.code).toBe('ACCOUNT_HAS_OTHER_BVN');
+    // The same account with its own BVN is fine on every order.
+    expect((await verifyBvn(await shopperCheckout(first), GOOD_NEW.bvn, '1993-09-03')).status).toBe(200);
+    const linked = await h.prisma.customerPortalAccount.findFirstOrThrow({ where: { email: first.email } });
+    expect(linked.customerId).toBeTruthy();
+  }, 120_000);
 
   it('the demo switch is refused outside a sandbox deployment, with live operations, or with real providers', () => {
     const base = { ...process.env, SANDBOX_DEMO_FINANCING: 'true', CUSTOMER_FINANCING_ENABLED: 'false' };

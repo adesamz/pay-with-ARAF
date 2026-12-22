@@ -57,6 +57,8 @@ export const ERRORS = {
   LINK_TOKEN_EXPIRED: E(410, 'This checkout link has expired. Start again from Dear & Daily.', 'CUSTOMER'),
   TERMS_REQUIRED: E(403, 'Please read and agree to the Pay with ARAF terms first.', 'CUSTOMER'),
   TERMS_CHANGED: E(409, 'The terms have changed. Please review the current version and agree again.', 'CUSTOMER'),
+  BVN_LINKED_TO_OTHER_ACCOUNT: E(409, 'This BVN is already linked to another Pay with ARAF account. Each BVN can be used by one account only. Sign in with that account, or contact support.', 'CUSTOMER'),
+  ACCOUNT_HAS_OTHER_BVN: E(409, 'Your Pay with ARAF account is already linked to a different BVN. Use the BVN on your account.', 'CUSTOMER'),
   CHECKOUT_OTHER_ACCOUNT: E(403, 'This checkout belongs to a different Dear & Daily account. Sign in to Dear & Daily as the customer who placed the order.', 'CUSTOMER'),
   LINK_TOKEN_USED: E(409, 'This checkout link has already been used. Start again from Dear & Daily.', 'CUSTOMER'),
   // Customer journey
