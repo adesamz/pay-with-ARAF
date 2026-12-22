@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased — Sandbox demo financing (no Bank connection, no money)
+### Added
+- `SANDBOX_DEMO_FINANCING=true` turns on the full financing journey in a sandbox deployment without the Bank
+  connection. The customer does every customer step with a sandbox test BVN (a real BVN is not found).
+- Demo officer (`DemoOfficerService`, in the worker): does the Bank staff steps through the normal services, state
+  machine, maker-checker rules and release gate. ARAF review (officer recommends, a different approver approves),
+  invoice check and booking, vendor payment (officer raises it, approver approves it, the sandbox payment
+  simulator confirms it), possession. Both actors are labelled "(simulated)" in audit, history and approvals.
+  Never signs, consents or confirms equity for anyone; leaves anything raised by real staff to real staff.
+- The order ends with `goods.release_authorized` and a release record with `simulated: true`, `livemode: false`.
+- Config refuses the switch in production, with live operations, with ARAF/SeedFi/Periculum connected, or with a
+  non-test Paystack key. Test `test/demo-financing.test.ts` (Dear & Daily handoff → simulated release).
+- Dear & Daily needs migration `20261222190000_araf_full_journey_transitions` so the event order of the full
+  journey is accepted and the order can reach "settled" (paid).
+
 ## Unreleased — CAC business checks
 ### Added
 - CAC check in the existing **CAC registration number** field (Partner details form and Add vendor dialog).

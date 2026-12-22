@@ -1,0 +1,180 @@
+import { createHash } from 'node:crypto';
+import { createServer, type Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import request from 'supertest';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { loadConfig } from '../src/config';
+import { createHarness, drain, type Harness } from './harness';
+import { cart, createCheckout, latestOtp, linkBackupCard, monoStatement, onboardPartner, verifyAccount, type CustomerAgent, type OnboardedPartner } from './flows';
+
+/**
+ * SANDBOX_DEMO_FINANCING: a Dear & Daily shopper goes through the whole simulated financing journey with a test BVN,
+ * and the demo officer in the worker does the Bank staff steps. The order ends with a verified goods-release
+ * authorisation (simulated vendor payment, no money) — the event Dear & Daily marks as paid.
+ */
+const SECRET = 'dd-handoff-test-secret-0123456789abcdef';
+const CLIENT_ID = 'pay-with-araf-checkout';
+const CALLBACK = 'http://localhost:3001/api/customer/auth/dear-daily/callback';
+const ddRef = (ddUserId: string) => createHash('sha256').update(`dd-customer:${ddUserId}`).digest('hex');
+const GOOD = { bvn: '22200000001', dob: '1990-04-12' };
+
+class FakeDearDaily {
+  server!: Server;
+  codes = new Map<string, { id: string; email: string; name: string }>();
+  get url() {
+    return `http://127.0.0.1:${(this.server.address() as AddressInfo).port}`;
+  }
+  async start() {
+    this.server = createServer((req, res) => {
+      let body = '';
+      req.on('data', (c) => (body += c));
+      req.on('end', () => {
+        res.setHeader('Content-Type', 'application/json');
+        if (req.headers.authorization !== `Bearer ${SECRET}`) return void ((res.statusCode = 401), res.end('{}'));
+        const user = this.codes.get((JSON.parse(body) as { code: string }).code);
+        if (!user) return void ((res.statusCode = 400), res.end('{"error":"invalid_grant"}'));
+        res.end(JSON.stringify({ subject: user.id, email: user.email, email_verified: true, full_name: user.name, phone: null, return_to: '/c/x' }));
+      });
+    });
+    await new Promise<void>((r) => this.server.listen(0, '127.0.0.1', r));
+  }
+}
+
+const ENV = ['ARAF_DD_HANDOFF_EXCHANGE_URL', 'ARAF_DD_HANDOFF_SECRET', 'ARAF_DD_HANDOFF_CLIENT_ID', 'ARAF_DD_HANDOFF_CALLBACK_URL', 'CUSTOMER_FINANCING_ENABLED', 'SANDBOX_DEMO_FINANCING', 'SANDBOX_DEMO_STEP_DELAY_MS'] as const;
+
+describe('Sandbox demo financing: Dear & Daily order to a simulated, verified release', () => {
+  let h: Harness;
+  let dd: FakeDearDaily;
+  let mall: OnboardedPartner;
+  const saved: Record<string, string | undefined> = {};
+
+  beforeAll(async () => {
+    dd = new FakeDearDaily();
+    await dd.start();
+    for (const k of ENV) saved[k] = process.env[k];
+    // Only the demo switch: financing itself is NOT switched on separately.
+    Object.assign(process.env, { ARAF_DD_HANDOFF_EXCHANGE_URL: `${dd.url}/api/araf/handoff/exchange`, ARAF_DD_HANDOFF_SECRET: SECRET, ARAF_DD_HANDOFF_CLIENT_ID: CLIENT_ID, ARAF_DD_HANDOFF_CALLBACK_URL: CALLBACK, CUSTOMER_FINANCING_ENABLED: 'false', SANDBOX_DEMO_FINANCING: 'true', SANDBOX_DEMO_STEP_DELAY_MS: '0' });
+    h = await createHarness();
+    mall = await onboardPartner(h, { name: 'Dear & Daily Demo' });
+    const wh = await mall.portal.post('/api/partner-portal/webhooks', { url: h.receiver.url, events: [] });
+    h.receiver.secret = wh.body.signing_secret;
+  }, 180_000);
+
+  afterAll(async () => {
+    await h?.close();
+    dd?.server.close();
+    for (const k of ENV) {
+      if (saved[k] === undefined) delete process.env[k];
+      else process.env[k] = saved[k];
+    }
+  });
+
+  it('runs from the test BVN to a goods release Dear & Daily can verify', async () => {
+    const user = { id: 'cccccccc-0000-4000-8000-00000000000c', email: 'demo.shopper@example.com', name: 'Demo Shopper' };
+    const order = `DD-DEMO-${Date.now()}`;
+    const created = await createCheckout(h, mall, { ...cart(order, 100_000), customer_reference: ddRef(user.id) });
+    expect(created.status, JSON.stringify(created.body)).toBe(201);
+    const sessionId = created.body.session_id as string;
+    const reference = created.body.application_reference as string;
+    const base = `/api/checkout/sessions/${sessionId}`;
+
+    // Signed in through Dear & Daily, as the real panel is.
+    dd.codes.set('code-demo-0123456789', user);
+    const agent = request.agent(h.http);
+    const ex = await agent.post('/api/customer/auth/dear-daily/exchange').send({ code: 'code-demo-0123456789', state: 'state-0123456789abcdef', nonce: 'nonce-0123456789abcdef', redirect_uri: CALLBACK, client_id: CLIENT_ID });
+    expect(ex.status, JSON.stringify(ex.body)).toBe(200);
+    const summary = await agent.get(base);
+    expect(summary.status, JSON.stringify(summary.body)).toBe(200);
+    expect(summary.body.financing_enabled).toBe(true);
+    expect(summary.body.sandbox).toBe(true);
+
+    const open = await agent.post(`${base}/open`);
+    expect(open.status, JSON.stringify(open.body)).toBe(200);
+    const csrf = open.body.csrf_token as string;
+    const c: CustomerAgent = {
+      sessionId,
+      post: (path, body) => agent.post(`${base}${path}`).set('x-csrf-token', csrf).send(body as object),
+      get: (path) => agent.get(`${base}${path}`),
+      state: async () => (await agent.get(`${base}/state`)).body,
+    };
+
+    // A BVN that is not a sandbox test identity is refused: the demo never verifies a real person.
+    expect((await c.post('/consents', { consents: ['IDENTITY_VERIFICATION', 'CREDIT_ASSESSMENT', 'APPLICATION_PROCESSING'] })).status).toBe(200);
+    const unknown = await c.post('/identity', { bvn: '22412345678', date_of_birth: '1990-01-01', gender: 'female' });
+    expect(unknown.body.error?.code, JSON.stringify(unknown.body)).toBe('IDENTITY_MISMATCH');
+
+    // Customer steps (the demo officer never does these).
+    c.bvn = GOOD.bvn;
+    expect((await c.post('/identity', { bvn: GOOD.bvn, date_of_birth: GOOD.dob })).status).toBe(200);
+    const otp = await c.post('/identity/otp', { code: await latestOtp(h, sessionId) });
+    expect(otp.body.state, JSON.stringify(otp.body)).toBe('ACCOUNT_VERIFICATION_PENDING');
+    expect((await verifyAccount(c)).body.state).toBe('ACCOUNT_VERIFIED');
+    expect((await c.post('/income-profile', { income_profile: 'SALARY_EARNER' })).body.state).toBe('STATEMENT_PENDING');
+    expect((await monoStatement(h, c)).status).toBe(200);
+    await drain(h, 1);
+    expect((await c.state()).state).toBe('ELIGIBLE');
+    const sel = await c.post('/offers/select', { tenor_months: 6 });
+    expect(sel.status, JSON.stringify(sel.body)).toBe(200);
+    const acc = await c.post('/offers/accept', { offer_id: sel.body.offer.id, accept_terms: true });
+    expect(acc.status, JSON.stringify(acc.body)).toBe(200);
+
+    // The demo officer takes the ARAF review through to approval (officer recommends, a different approver approves).
+    await drain(h, 8);
+    const app = () => h.prisma.financingApplication.findUniqueOrThrow({ where: { reference } });
+    expect((await app()).status).toBe('DOCUMENTATION_PENDING');
+    const simCase = await h.prisma.simArafCase.findFirstOrThrow({ where: { applicationRef: reference }, include: { actions: true } });
+    expect(simCase.stage).toBe('APPROVED');
+    const recommend = simCase.actions.find((a) => a.action === 'RECOMMEND_APPROVAL')!;
+    const approve = simCase.actions.find((a) => a.action === 'APPROVE')!;
+    expect(recommend.actorName).toMatch(/simulated/i);
+    expect(approve.actorName).toMatch(/simulated/i);
+    expect(approve.actorId).not.toBe(recommend.actorId);
+
+    // Customer signs, sets up the mandate and the backup card.
+    await c.post('/documents/otp', { purpose: 'DOCUMENT_SIGNING' });
+    expect((await c.post('/documents/sign', { code: await latestOtp(h, sessionId) })).body.state).toBe('MANDATE_PENDING');
+    const m = await c.post('/mandate/start');
+    await request(h.http).post(`/api/sandbox/remita/${m.body.authorization_url.split('/').pop()}/authorize`).send({ approve: true });
+    await c.post('/mandate/verify');
+    expect((await linkBackupCard(h, c)).body.state).toBe('BOOKING_PENDING');
+
+    // The demo officer books, raises the payment, the approver approves it, the simulator "pays", possession recorded.
+    for (let i = 0; i < 12 && (await app()).status !== 'VENDOR_PAYMENT_CONFIRMED'; i++) await drain(h, 1);
+    await drain(h, 3);
+    expect((await app()).status).toBe('VENDOR_PAYMENT_CONFIRMED');
+    const appId = (await app()).id;
+    const ins = await h.prisma.vendorPaymentInstruction.findFirstOrThrow({ where: { applicationId: appId, status: 'CONFIRMED' } });
+    expect(ins.isSimulated).toBe(true);
+    expect(ins.initiatedById).toBe('demo-officer');
+    expect(ins.approvedById).toBe('demo-approver');
+    const possession = await h.prisma.contractualCondition.findFirstOrThrow({ where: { applicationId: appId, code: 'POSSESSION_EVIDENCED' } });
+    expect(possession.status).toBe('SATISFIED');
+    // Not released yet: the customer has not executed the sale.
+    expect(await h.prisma.releaseAuthorization.count({ where: { applicationId: appId } })).toBe(0);
+
+    // Customer executes the sale contract → the release gate authorises the release.
+    await c.post('/documents/otp', { purpose: 'SALE_CONTRACT' });
+    const sale = await c.post('/sale-contract/sign', { code: await latestOtp(h, sessionId) });
+    expect(sale.status, JSON.stringify(sale.body)).toBe(200);
+    expect((await app()).status).toBe('RELEASE_AUTHORIZED');
+    await drain(h);
+    const released = h.receiver.events('goods.release_authorized').find((e) => e.body.data.merchant_order_reference === order);
+    expect(released?.valid).toBe(true);
+    expect(released!.body.data).toMatchObject({ application_reference: reference, payment_status: 'CONFIRMED', release_authorized: true, simulated: true });
+
+    // What Dear & Daily checks before marking the order paid: the authoritative, simulated, not-live release record.
+    const rel = await request(h.http).get(`/api/v1/releases/${released!.body.data.release_reference}`).set('Authorization', `Bearer ${mall.apiKey}`);
+    expect(rel.body).toMatchObject({ status: 'AUTHORIZED', release_authorized: true, payment_status: 'CONFIRMED', simulated: true, livemode: false, merchant_order_reference: order });
+  }, 180_000);
+
+  it('the demo switch is refused outside a sandbox deployment, with live operations, or with real providers', () => {
+    const base = { ...process.env, SANDBOX_DEMO_FINANCING: 'true', CUSTOMER_FINANCING_ENABLED: 'false' };
+    expect(loadConfig({ ...base, APP_ENV: 'sandbox', PLATFORM_ENVIRONMENT: 'SANDBOX', ARAF_MODE: 'simulator' }).CUSTOMER_FINANCING_ENABLED).toBe(true);
+    expect(() => loadConfig({ ...base, APP_ENV: 'sandbox', ARAF_MODE: 'connected', ARAF_BASE_URL: 'https://araf.example.com', ARAF_INTEGRATION_SECRET: 'x'.repeat(40) })).toThrow(/ARAF_MODE=simulator/);
+    expect(() => loadConfig({ ...base, APP_ENV: 'sandbox', SEEDFI_MODE: 'connected', SEEDFI_BASE_URL: 'https://seedfi.example.com', SEEDFI_API_KEY: 'k'.repeat(20) })).toThrow(/SEEDFI_MODE/);
+    expect(() => loadConfig({ ...base, APP_ENV: 'sandbox', PAYSTACK_MODE: 'connected', PAYSTACK_SECRET_KEY: 'sk_live_' + 'x'.repeat(20) })).toThrow(/TEST secret key/);
+    expect(() => loadConfig({ ...base, APP_ENV: 'production', PLATFORM_ENVIRONMENT: 'PRODUCTION' })).toThrow(/only allowed in a sandbox/);
+    // Without the switch, financing still needs the real connection outside tests.
+    expect(() => loadConfig({ ...base, APP_ENV: 'sandbox', SANDBOX_DEMO_FINANCING: 'false', CUSTOMER_FINANCING_ENABLED: 'true' })).toThrow(/approved ARAF connection/);
+  });
+});

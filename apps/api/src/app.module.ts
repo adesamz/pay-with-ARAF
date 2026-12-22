@@ -39,6 +39,7 @@ import { AdminController } from './admin/admin.controller';
 import { CallbacksController, SandboxController } from './sandbox/sandbox.controller';
 import { HealthController } from './health/health.controller';
 import { WorkerService } from './worker/worker.service';
+import { DemoOfficerService } from './sandbox/demo-officer.service';
 
 const SERVICES = [
   PrismaService,
@@ -70,6 +71,7 @@ const SERVICES = [
   BackupCardService,
   ReportsService,
   AdminService,
+  DemoOfficerService,
   WorkerService,
 ];
 

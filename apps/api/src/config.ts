@@ -100,6 +100,15 @@ const schema = z.object({
   /** From the CAC/Oasis VAS portal. Set in the host's secret settings only — never in code, chat or logs. */
   CAC_API_KEY: z.string().min(8).optional(),
   CAC_TIMEOUT_MS: z.coerce.number().int().min(1000).max(30000).default(8000),
+  /**
+   * Sandbox demo of the whole financing journey without the Bank connection: the customer steps run against the
+   * simulators (test BVNs only), and a simulated "demo officer" in the worker does the Bank staff steps (ARAF
+   * approval, booking, vendor payment, possession). The vendor payment is the sandbox payment simulator: no money
+   * moves. Refused anywhere but a sandbox deployment with every financial provider on its simulator.
+   */
+  SANDBOX_DEMO_FINANCING: z.enum(['true', 'false']).default('false').transform((v) => v === 'true'),
+  /** How long the demo officer waits before each staff step, so the customer can watch the stages change. */
+  SANDBOX_DEMO_STEP_DELAY_MS: z.coerce.number().int().min(0).max(600_000).default(15_000),
 });
 
 export type AppConfig = z.infer<typeof schema> & {
@@ -139,7 +148,16 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   if (c.RESEND_API_KEY && !c.EMAIL_FROM) problems.push('EMAIL_FROM is required when RESEND_API_KEY is set');
   if (!c.RESEND_API_KEY && c.EMAIL_FROM) problems.push('RESEND_API_KEY is required when EMAIL_FROM is set');
   if ((c.ARAF_MODE === 'connected' || c.ARAF_SSO_ENABLED) && (!c.ARAF_BASE_URL || !c.ARAF_INTEGRATION_SECRET)) problems.push('ARAF_BASE_URL and ARAF_INTEGRATION_SECRET are required to connect to ARAF');
-  if (c.CUSTOMER_FINANCING_ENABLED && c.APP_ENV !== 'test' && c.ARAF_MODE !== 'connected') problems.push('CUSTOMER_FINANCING_ENABLED requires the approved ARAF connection');
+  if (c.SANDBOX_DEMO_FINANCING) {
+    // Demo only: never with live records, the real Bank, or any provider that could move money or see a real BVN.
+    if (isProd || c.PLATFORM_ENVIRONMENT !== 'SANDBOX') problems.push('SANDBOX_DEMO_FINANCING is only allowed in a sandbox deployment');
+    if (c.LIVE_OPERATIONS_ENABLED) problems.push('SANDBOX_DEMO_FINANCING cannot run with LIVE_OPERATIONS_ENABLED');
+    if (c.ARAF_MODE !== 'simulator') problems.push('SANDBOX_DEMO_FINANCING needs ARAF_MODE=simulator (the demo officer stands in for the Bank)');
+    if (c.SEEDFI_MODE !== 'simulator' || c.PERICULUM_MODE !== 'simulator') problems.push('SANDBOX_DEMO_FINANCING needs SEEDFI_MODE and PERICULUM_MODE on their simulators');
+    if (c.PAYSTACK_MODE === 'connected' && !c.PAYSTACK_SECRET_KEY?.startsWith('sk_test_')) problems.push('SANDBOX_DEMO_FINANCING allows Paystack only with a TEST secret key');
+  }
+  const demoFinancing = c.SANDBOX_DEMO_FINANCING && c.PLATFORM_ENVIRONMENT === 'SANDBOX' && !isProd;
+  if (c.CUSTOMER_FINANCING_ENABLED && c.APP_ENV !== 'test' && c.ARAF_MODE !== 'connected' && !demoFinancing) problems.push('CUSTOMER_FINANCING_ENABLED requires the approved ARAF connection');
   if (isProd && c.ARAF_BASE_URL && !c.ARAF_BASE_URL.startsWith('https://')) problems.push('ARAF_BASE_URL must use https');
   if (isProd && c.STAFF_EMAIL_DOMAINS.split(',').some((d) => d.trim().endsWith('.example'))) problems.push('STAFF_EMAIL_DOMAINS must not include example domains in production');
   if (c.SEEDFI_MODE === 'connected' && (!c.SEEDFI_BASE_URL || !c.SEEDFI_API_KEY)) problems.push('SEEDFI_BASE_URL and SEEDFI_API_KEY are required when SEEDFI_MODE=connected');
@@ -156,7 +174,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   if (c.SANDBOX_OTP_VIA_MERCHANT_EMAIL && (isProd || c.PLATFORM_ENVIRONMENT === 'PRODUCTION')) problems.push('SANDBOX_OTP_VIA_MERCHANT_EMAIL is sandbox-only');
   if (problems.length) throw new Error(`Unsafe configuration refused: ${problems.join('; ')}`);
   const isSandbox = c.PLATFORM_ENVIRONMENT === 'SANDBOX';
-  return { ...c, API_PORT: apiPort, isSandbox, sandboxToolsEnabled: isSandbox && !isProd, staffEmailDomains: c.STAFF_EMAIL_DOMAINS.split(',').map((d) => d.trim().toLowerCase()).filter(Boolean) };
+  // The sandbox demo switches the financing journey on (simulators only, checked above).
+  return { ...c, CUSTOMER_FINANCING_ENABLED: c.CUSTOMER_FINANCING_ENABLED || demoFinancing, API_PORT: apiPort, isSandbox, sandboxToolsEnabled: isSandbox && !isProd, staffEmailDomains: c.STAFF_EMAIL_DOMAINS.split(',').map((d) => d.trim().toLowerCase()).filter(Boolean) };
 }
 
 export const CONFIG = Symbol('CONFIG');
