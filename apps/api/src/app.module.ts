@@ -14,6 +14,7 @@ import { AuthGuard } from './auth/auth.guard';
 import { AuthController, AuthService } from './auth/auth.controller';
 import { ApprovalsService } from './approvals/approvals.service';
 import { PartnersService } from './partners/partners.service';
+import { BusinessChecksService } from './partners/business-checks.service';
 import { PartnerPortalController } from './partners/partner-portal.controller';
 import { WebhooksService } from './webhooks/webhooks.service';
 import { NotificationsService } from './notifications/notifications.service';
@@ -52,6 +53,7 @@ const SERVICES = [
   AuthService,
   ApprovalsService,
   PartnersService,
+  BusinessChecksService,
   WebhooksService,
   NotificationsService,
   AppContextService,

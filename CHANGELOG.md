@@ -1,5 +1,24 @@
 # Changelog
 
+## Unreleased — CAC business checks
+### Added
+- CAC check in the existing **CAC registration number** field (Partner details form and Add vendor dialog).
+  The officer types the RC/BN number; on leaving the field or pressing Enter, Pay with ARAF asks CAC.
+  "Is this your business?" appears in the hint line; "Yes, that's us" fills only empty fields (registered name,
+  business type, address, category). Filled fields show "From CAC"; fields already typed show "CAC: <value>".
+  No field, label, order, step or button changes.
+- Settlement accounts: the bank's account name is compared with the CAC name, next to the name enquiry.
+  A mismatch is shown to the approver and never blocks the account.
+- Approval review: one CAC line (result, date, who ran it, fields changed from CAC's value).
+- `BusinessRegistryProvider` with a sandbox simulator (RC 1000001, BN 2000002, RC 1000003 inactive,
+  RC 9999999 not found, RC 1000500 CAC not responding, RC 1000402 our account unpaid) and a live CAC VAS
+  adapter (company by RC, company by name), off until `CAC_MODE=connected`.
+- `business_verifications` table; `cacStatus`/`entityType` on partners and vendors; `cacNameMatch`/`cacName`
+  on settlement accounts (additive migration `20261220150000_cac_business_checks`).
+- Safeguards: approval stays human; a repeat lookup within 24 hours reuses the saved result; 30 lookups per
+  officer per hour; CAC down, slow, unpaid or refusing the key never blocks onboarding; an unpaid or refused
+  CAC account raises one operational exception (`CAC_ACCOUNT_PROBLEM`); production refuses CAC staging.
+
 ## Unreleased — ARAF customer accounts (see CUSTOMER_ACCOUNTS.md)
 ### Added
 - Persistent ARAF customer identity (`ARAF-C-…`), created idempotently at identity verification, with origin-merchant

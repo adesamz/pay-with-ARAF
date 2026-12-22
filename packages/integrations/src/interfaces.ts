@@ -334,7 +334,59 @@ export interface MalwareScanner {
   scan(data: Buffer): Promise<'CLEAN' | 'INFECTED'>;
 }
 
+// ---- Business registry (CAC) ----------------------------------------------------------
+
+/** Our entity types, mapped from CAC's `entity_type`. */
+export type BusinessEntityType = 'COMPANY' | 'BUSINESS_NAME' | 'INCORPORATED_TRUSTEE' | 'LIMITED_PARTNERSHIP' | 'LIMITED_LIABILITY_PARTNERSHIP';
+
+/** A registered business in our own shape — never the registry's raw answer. */
+export interface RegisteredBusiness {
+  /** Registration number as the registry returned it (digits). */
+  registrationNumber: string;
+  name: string;
+  /** Null when the registry returned a type we do not recognise (see `rawEntityType`). */
+  entityType: BusinessEntityType | null;
+  rawEntityType: string;
+  address: string;
+  status: 'ACTIVE' | 'INACTIVE' | 'UNKNOWN';
+  rawStatus: string;
+  /** ISO date (YYYY-MM-DD), or null when the registry's date could not be read. */
+  registeredOn: string | null;
+  lineOfBusiness: string[];
+}
+
+/**
+ * Problems with OUR registry account (not with the business being checked). They never block
+ * onboarding; operations is alerted so the account can be fixed.
+ */
+export type RegistryAccountProblem = 'INSUFFICIENT_BALANCE' | 'PERMISSION_DENIED' | 'INVALID_API_KEY';
+
+export type BusinessLookupResult =
+  | { outcome: 'FOUND'; business: RegisteredBusiness }
+  | { outcome: 'NOT_FOUND' }
+  | { outcome: 'INVALID_NUMBER' }
+  | { outcome: 'ACCOUNT_PROBLEM'; problem: RegistryAccountProblem };
+
+export type BusinessNameMatchResult =
+  | { outcome: 'MATCH'; registryName: string }
+  | { outcome: 'MISMATCH'; registryName: string | null }
+  | { outcome: 'INVALID_NUMBER' }
+  | { outcome: 'ACCOUNT_PROBLEM'; problem: RegistryAccountProblem };
+
+/**
+ * Business registry checks (CAC VAS Validation API). Timeouts and outages throw ProviderError
+ * (UNAVAILABLE / TIMEOUT / INVALID_RESPONSE); callers treat them as "carry on by hand".
+ */
+export interface BusinessRegistryProvider {
+  readonly name: string;
+  /** Look a business up by its registration number (digits only, prefix already removed). */
+  lookupByNumber(registrationNumber: string, ctx: CallContext): Promise<BusinessLookupResult>;
+  /** Does `name` belong to the business registered under `registrationNumber`? */
+  matchName(registrationNumber: string, name: string, ctx: CallContext): Promise<BusinessNameMatchResult>;
+}
+
 export interface ProviderSet {
+  businessRegistry: BusinessRegistryProvider;
   identity: IdentityVerificationProvider;
   credit: CreditAssessmentProvider;
   bankAccounts: BankAccountProvider;
