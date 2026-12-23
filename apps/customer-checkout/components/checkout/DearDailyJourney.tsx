@@ -56,7 +56,9 @@ export function DearDailyJourney({ summary }: { summary: Summary }) {
   const store = summary.partner.name;
   const ref = orderNumber(summary);
   const returnUrl = safeHref(summary.return_url) ?? safeHref(summary.cancel_url);
-  const kycAccount = `dd:${store.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`;
+  // Details are remembered per checkout, never per store: a browser shared by several shoppers (or testers) must
+  // still ask each new checkout for its own details.
+  const kycAccount = `dd:${store.toLowerCase().replace(/[^a-z0-9]+/g, '-')}:${sessionId}`;
   const embedded = useMemo(() => isEmbedded(), []);
 
   const [step, setStepState] = useState<Step>('continue');
