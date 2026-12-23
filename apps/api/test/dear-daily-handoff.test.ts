@@ -152,6 +152,11 @@ describe('Dear & Daily sign-in into the customer\'s own checkout', () => {
     await drain(h);
     expect(submittedEvents()).toHaveLength(1);
     expect((await a.get(path)).body.submitted_at).toBeTruthy();
+    // The shopper was emailed when they chose Pay with ARAF, and once (only once) when it was submitted.
+    const app = await h.prisma.financingApplication.findFirstOrThrow({ where: { reference: created.body.application_reference } });
+    const emails = await h.prisma.notification.findMany({ where: { applicationId: app.id, audience: 'CUSTOMER' }, select: { templateCode: true } });
+    expect(emails.filter((e) => e.templateCode === 'CHECKOUT_STARTED')).toHaveLength(1);
+    expect(emails.filter((e) => e.templateCode === 'APPLICATION_SUBMITTED')).toHaveLength(1);
     // The application itself is not moved: there is no credit check or ARAF review in the demo.
     expect((await h.prisma.financingApplication.findFirstOrThrow({ where: { reference: created.body.application_reference } })).status).toBe('CREATED');
 

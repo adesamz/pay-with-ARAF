@@ -221,6 +221,14 @@ export class CheckoutService {
         resourceVersion: 0,
         data: { status: 'CUSTOMER_ACTION_REQUIRED', amount: input.amount, currency: 'NGN', checkout_session_id: session.id },
       });
+      // The shopper chose Pay with ARAF: confirm by email straight away (not for a revised cart of the same order).
+      if (input.customer?.email && !revises) {
+        await this.notifications.enqueue(tx, {
+          environment: env, audience: 'CUSTOMER', channel: 'EMAIL', templateCode: 'CHECKOUT_STARTED', destination: input.customer.email, partnerId: api.partnerId,
+          applicationId: app.id, applicationReference: reference,
+          vars: { reference, order: input.merchant_order_reference, store: partner.tradingName, amount: `₦${(input.amount / 100).toLocaleString('en-NG', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` },
+        });
+      }
       await this.notifications.enqueue(tx, {
         environment: env, audience: 'PARTNER', channel: 'IN_APP', templateCode: 'PARTNER_NEW_APPLICATION', destination: api.partnerId, partnerId: api.partnerId,
         applicationId: app.id, applicationReference: reference, vars: { reference, order: input.merchant_order_reference },

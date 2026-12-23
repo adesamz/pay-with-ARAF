@@ -268,6 +268,7 @@ export class JourneyService {
       const { count } = await tx.checkoutSession.updateMany({ where: { id: session.id, submittedAt: null }, data: { submittedAt: new Date() } });
       if (count !== 1) return;
       await this.emitMerchant(tx, app, 'application.submitted', { status: 'SUBMITTED', tracker_stage: 'SUBMITTED' });
+      await this.notifyCustomer(tx, app, 'APPLICATION_SUBMITTED');
       await this.audit.record({ ...req.actor, type: 'CUSTOMER', id: portal.portalAccountId }, {
         action: 'checkout.submitted',
         resourceType: 'CHECKOUT_SESSION',

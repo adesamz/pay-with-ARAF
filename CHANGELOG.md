@@ -16,6 +16,9 @@
   are accepted, so a live key can never bring a real person's credit data into the demo. Periculum stays simulated.
 - Email by SMTP (e.g. Brevo) as an alternative to Resend: `SMTP_HOST`, `SMTP_PORT` (587/465), `SMTP_USER`,
   `SMTP_PASS` + `EMAIL_FROM`. TLS is required. Test `test/email-smtp.test.ts` (checkout code, approved, declined).
+- Customer order emails: "You chose Pay with ARAF for order …" the moment a checkout is created (new template
+  `CHECKOUT_STARTED`), and "Financing application received" when a Dear & Daily short-demo checkout is submitted.
+  Migration `20261223150000_customer_order_emails` inserts any missing customer email templates (never overwrites).
 - The order ends with `goods.release_authorized` and a release record with `simulated: true`, `livemode: false`.
 - Config refuses the switch in production, with live operations, with ARAF/SeedFi/Periculum connected, or with a
   non-test Paystack key. Test `test/demo-financing.test.ts` (Dear & Daily handoff → simulated release).

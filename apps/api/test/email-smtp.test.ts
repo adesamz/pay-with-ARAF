@@ -73,12 +73,16 @@ describe('Customer email over SMTP', () => {
 
   async function toCredit(email: string, bvn: string, dob: string) {
     const created = await createCheckout(h, mall, { ...cart(`EMAIL-${Date.now()}-${bvn}`, 100_000), customer: { email, phone: '+2348000000000' } });
+    // The moment the shopper chooses Pay with ARAF (checkout created): "You chose Pay with ARAF for order …".
+    const started = await until(() => inbox.find((m) => m.to === email && /you chose pay with araf/i.test(m.subject)));
+    expect(started?.text).toMatch(/Nothing is approved yet/);
+    expect(started?.text).toMatch(/₦100,000\.00/);
     const c = await openCheckout(h, created.body.session_id as string);
     await c.post('/consents', { consents: ['IDENTITY_VERIFICATION', 'CREDIT_ASSESSMENT', 'APPLICATION_PROCESSING'] });
     c.bvn = bvn;
     expect((await c.post('/identity', { bvn, date_of_birth: dob })).status).toBe(200);
     // 1. The checkout code arrives by email (sandbox demo), not on the sandbox SMS inbox.
-    const otpMail = await until(() => inbox.find((m) => m.to === email && /\b\d{6}\b/.test(m.text)));
+    const otpMail = await until(() => inbox.find((m) => m.to === email && /verification code/i.test(m.subject)));
     expect(otpMail?.subject).toMatch(/verification code/i);
     expect(otpMail?.user).toBe('brevo-login@example.com');
     const code = /\b(\d{6})\b/.exec(otpMail!.text)![1];
