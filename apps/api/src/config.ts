@@ -35,6 +35,11 @@ const schema = z.object({
   RESEND_API_KEY: z.string().min(1).optional(),
   /** A verified Resend sender, e.g. `no-reply@araf.ng` or `Pay with ARAF <no-reply@araf.ng>`. */
   EMAIL_FROM: z.string().min(3).optional(),
+  /** SMTP (e.g. Brevo smtp-relay.brevo.com) — an alternative to Resend for EMAIL notifications/OTP. Uses EMAIL_FROM. */
+  SMTP_HOST: z.string().min(3).optional(),
+  SMTP_PORT: z.coerce.number().int().refine((p) => p === 587 || p === 465, 'SMTP_PORT must be 587 or 465').default(587),
+  SMTP_USER: z.string().min(3).optional(),
+  SMTP_PASS: z.string().min(8).optional(),
   STORAGE_DIR: z.string().default('./storage'),
   COOKIE_SECURE: z.enum(['true', 'false']).transform((v) => v === 'true'),
   WEBHOOK_ALLOW_PRIVATE_NETWORKS: z.enum(['true', 'false']).transform((v) => v === 'true'),
@@ -145,8 +150,11 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   if (c.PLATFORM_ENVIRONMENT === 'PRODUCTION' && !isProd) problems.push('PRODUCTION records may only be served by APP_ENV=production');
   if (c.LIVE_OPERATIONS_ENABLED && !isProd) problems.push('LIVE_OPERATIONS_ENABLED is only valid in production');
   if (!(c.ENCRYPTION_ACTIVE_KEY in c.ENCRYPTION_KEYS)) problems.push('ENCRYPTION_ACTIVE_KEY not present in ENCRYPTION_KEYS');
-  if (c.RESEND_API_KEY && !c.EMAIL_FROM) problems.push('EMAIL_FROM is required when RESEND_API_KEY is set');
-  if (!c.RESEND_API_KEY && c.EMAIL_FROM) problems.push('RESEND_API_KEY is required when EMAIL_FROM is set');
+  const smtp = !!(c.SMTP_HOST || c.SMTP_USER || c.SMTP_PASS);
+  if (smtp && !(c.SMTP_HOST && c.SMTP_USER && c.SMTP_PASS)) problems.push('SMTP_HOST, SMTP_USER and SMTP_PASS must all be set to send email by SMTP');
+  if (smtp && c.RESEND_API_KEY) problems.push('Choose one email service: set either RESEND_API_KEY or the SMTP_* settings, not both');
+  if ((c.RESEND_API_KEY || smtp) && !c.EMAIL_FROM) problems.push('EMAIL_FROM is required when an email service (Resend or SMTP) is set');
+  if (!c.RESEND_API_KEY && !smtp && c.EMAIL_FROM) problems.push('EMAIL_FROM needs an email service: set RESEND_API_KEY or the SMTP_* settings');
   if ((c.ARAF_MODE === 'connected' || c.ARAF_SSO_ENABLED) && (!c.ARAF_BASE_URL || !c.ARAF_INTEGRATION_SECRET)) problems.push('ARAF_BASE_URL and ARAF_INTEGRATION_SECRET are required to connect to ARAF');
   if (c.SANDBOX_DEMO_FINANCING) {
     // Demo only: never with live records, the real Bank, or any provider that could move money or see a real BVN.

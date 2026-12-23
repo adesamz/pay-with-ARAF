@@ -281,10 +281,14 @@ describe('Sandbox demo financing with the SeedFi staging key', () => {
     Object.assign(process.env, { SANDBOX_DEMO_FINANCING: 'true', SANDBOX_DEMO_STEP_DELAY_MS: '0', CUSTOMER_FINANCING_ENABLED: 'false', SEEDFI_MODE: 'connected', SEEDFI_BASE_URL: `http://127.0.0.1:${(seedfi.address() as AddressInfo).port}`, SEEDFI_API_KEY: 'seedfi-staging-test-key' });
     h = await createHarness();
     mall = await onboardPartner(h, { name: 'SeedFi Staging Demo' });
+    // All test files share one database per run: expire any earlier score for these two test BVNs so that
+    // SeedFi is asked again (a still-valid score is otherwise correctly reused).
+    const earlier = await h.prisma.customer.findMany({ where: { environment: 'SANDBOX', bvnLast4: { in: ['0017', '0018'] } }, select: { id: true } });
+    await h.prisma.creditAssessment.updateMany({ where: { customerId: { in: earlier.map((x) => x.id) } }, data: { validUntil: new Date(0) } });
     // The per-BVN daily identity limit lives in the shared local Redis; repeated local runs of the whole suite
     // can use it up for these test BVNs. Reset only those counters so this file stands on its own.
     const redis = new Redis(process.env.REDIS_URL ?? 'redis://localhost:6379');
-    const keys = await redis.keys('rl:idv-bvn:*');
+    const keys = [...(await redis.keys('rl:idv-bvn:*')), ...(await redis.keys('rl:idv-ip:*'))];
     if (keys.length) await redis.del(...keys);
     await redis.quit();
   }, 180_000);
@@ -316,7 +320,7 @@ describe('Sandbox demo financing with the SeedFi staging key', () => {
   it('scores the test BVN with SeedFi staging and continues', async () => {
     // Fresh test BVNs: a customer's still-valid score is reused instead of calling SeedFi again.
     const { c, app } = await toCreditCheck(`SEEDFI-STG-${Date.now()}`, { bvn: '22200000017', dob: '1990-01-17' });
-    expect(calls.at(-1)).toMatchObject({ bvn: '22200000017', key: 'seedfi-staging-test-key' });
+    expect(calls.at(-1), `app ${app.status}; ${JSON.stringify(await h.prisma.identityVerification.findMany({ where: { applicationId: app.id }, select: { status: true } }))}`).toMatchObject({ bvn: '22200000017', key: 'seedfi-staging-test-key' });
     const a = await h.prisma.creditAssessment.findFirstOrThrow({ where: { applicationId: app.id }, orderBy: { createdAt: 'desc' } });
     expect(a.score).toBe(701); // the reviewed score from SeedFi, rounded down (the simulator would have said 720)
     expect((await c.state()).state).toBe('ELIGIBLE');

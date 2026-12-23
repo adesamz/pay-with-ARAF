@@ -14,6 +14,8 @@
   another account (`BVN_LINKED_TO_OTHER_ACCOUNT`) or a second BVN on one account (`ACCOUNT_HAS_OTHER_BVN`) is refused.
 - SeedFi STAGING key allowed in the demo (`SEEDFI_MODE=connected`): only answers SeedFi marks `is_dummy_data`
   are accepted, so a live key can never bring a real person's credit data into the demo. Periculum stays simulated.
+- Email by SMTP (e.g. Brevo) as an alternative to Resend: `SMTP_HOST`, `SMTP_PORT` (587/465), `SMTP_USER`,
+  `SMTP_PASS` + `EMAIL_FROM`. TLS is required. Test `test/email-smtp.test.ts` (checkout code, approved, declined).
 - The order ends with `goods.release_authorized` and a release record with `simulated: true`, `livemode: false`.
 - Config refuses the switch in production, with live operations, with ARAF/SeedFi/Periculum connected, or with a
   non-test Paystack key. Test `test/demo-financing.test.ts` (Dear & Daily handoff → simulated release).
