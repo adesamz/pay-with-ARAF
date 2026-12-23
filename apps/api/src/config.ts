@@ -153,7 +153,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     if (isProd || c.PLATFORM_ENVIRONMENT !== 'SANDBOX') problems.push('SANDBOX_DEMO_FINANCING is only allowed in a sandbox deployment');
     if (c.LIVE_OPERATIONS_ENABLED) problems.push('SANDBOX_DEMO_FINANCING cannot run with LIVE_OPERATIONS_ENABLED');
     if (c.ARAF_MODE !== 'simulator') problems.push('SANDBOX_DEMO_FINANCING needs ARAF_MODE=simulator (the demo officer stands in for the Bank)');
-    if (c.SEEDFI_MODE !== 'simulator' || c.PERICULUM_MODE !== 'simulator') problems.push('SANDBOX_DEMO_FINANCING needs SEEDFI_MODE and PERICULUM_MODE on their simulators');
+    // SeedFi may be connected with a STAGING key: the demo then accepts only responses marked as dummy data.
+    if (c.PERICULUM_MODE !== 'simulator') problems.push('SANDBOX_DEMO_FINANCING needs PERICULUM_MODE on its simulator');
     if (c.PAYSTACK_MODE === 'connected' && !c.PAYSTACK_SECRET_KEY?.startsWith('sk_test_')) problems.push('SANDBOX_DEMO_FINANCING allows Paystack only with a TEST secret key');
   }
   const demoFinancing = c.SANDBOX_DEMO_FINANCING && c.PLATFORM_ENVIRONMENT === 'SANDBOX' && !isProd;

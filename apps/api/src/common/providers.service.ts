@@ -164,6 +164,8 @@ export class ProvidersService {
         timeoutMs: config.SEEDFI_TIMEOUT_MS,
         // Production records never accept SeedFi staging (dummy) responses.
         rejectDummyData: config.PLATFORM_ENVIRONMENT === 'PRODUCTION',
+        // Sandbox demo: staging (dummy) answers only, never a real person's credit data.
+        requireDummyData: config.SANDBOX_DEMO_FINANCING,
       });
     }
     if (config.PAYSTACK_MODE === 'connected' && config.PAYSTACK_SECRET_KEY) {

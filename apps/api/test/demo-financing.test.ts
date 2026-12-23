@@ -1,11 +1,12 @@
 import { createHash, generateKeyPairSync, sign } from 'node:crypto';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import Redis from 'ioredis';
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { loadConfig } from '../src/config';
 import { createHarness, drain, type Harness } from './harness';
-import { cart, createCheckout, latestOtp, linkBackupCard, monoStatement, onboardPartner, verifyAccount, type CustomerAgent, type OnboardedPartner } from './flows';
+import { cart, createCheckout, latestOtp, linkBackupCard, monoStatement, onboardPartner, openCheckout, verifyAccount, type CustomerAgent, type OnboardedPartner } from './flows';
 
 /**
  * SANDBOX_DEMO_FINANCING: a Dear & Daily shopper goes through the whole simulated financing journey with a test BVN,
@@ -245,10 +246,88 @@ describe('Sandbox demo financing: Dear & Daily order to a simulated, verified re
     const base = { ...process.env, SANDBOX_DEMO_FINANCING: 'true', CUSTOMER_FINANCING_ENABLED: 'false' };
     expect(loadConfig({ ...base, APP_ENV: 'sandbox', PLATFORM_ENVIRONMENT: 'SANDBOX', ARAF_MODE: 'simulator' }).CUSTOMER_FINANCING_ENABLED).toBe(true);
     expect(() => loadConfig({ ...base, APP_ENV: 'sandbox', ARAF_MODE: 'connected', ARAF_BASE_URL: 'https://araf.example.com', ARAF_INTEGRATION_SECRET: 'x'.repeat(40) })).toThrow(/ARAF_MODE=simulator/);
-    expect(() => loadConfig({ ...base, APP_ENV: 'sandbox', SEEDFI_MODE: 'connected', SEEDFI_BASE_URL: 'https://seedfi.example.com', SEEDFI_API_KEY: 'k'.repeat(20) })).toThrow(/SEEDFI_MODE/);
+    // SeedFi staging may be connected (only dummy answers are accepted, see the SeedFi adapter tests); Periculum may not.
+    expect(loadConfig({ ...base, APP_ENV: 'sandbox', SEEDFI_MODE: 'connected', SEEDFI_BASE_URL: 'https://stg-loan-engine.theseedfi.com', SEEDFI_API_KEY: 'k'.repeat(20) }).SEEDFI_MODE).toBe('connected');
+    expect(() => loadConfig({ ...base, APP_ENV: 'sandbox', PERICULUM_MODE: 'connected', PERICULUM_CLIENT_ID: 'id', PERICULUM_CLIENT_SECRET: 's'.repeat(20) })).toThrow(/PERICULUM_MODE/);
     expect(() => loadConfig({ ...base, APP_ENV: 'sandbox', PAYSTACK_MODE: 'connected', PAYSTACK_SECRET_KEY: 'sk_live_' + 'x'.repeat(20) })).toThrow(/TEST secret key/);
     expect(() => loadConfig({ ...base, APP_ENV: 'production', PLATFORM_ENVIRONMENT: 'PRODUCTION' })).toThrow(/only allowed in a sandbox/);
     // Without the switch, financing still needs the real connection outside tests.
     expect(() => loadConfig({ ...base, APP_ENV: 'sandbox', SANDBOX_DEMO_FINANCING: 'false', CUSTOMER_FINANCING_ENABLED: 'true' })).toThrow(/approved ARAF connection/);
   });
+});
+
+/** SeedFi STAGING connected in the demo: the test-BVN checkout is scored by SeedFi (dummy data), not the simulator. */
+describe('Sandbox demo financing with the SeedFi staging key', () => {
+  let h: Harness;
+  let seedfi: Server;
+  let mall: OnboardedPartner;
+  const calls: Array<{ bvn?: string; key?: string }> = [];
+  let answerDummy = true;
+  const KEYS = ['SANDBOX_DEMO_FINANCING', 'SANDBOX_DEMO_STEP_DELAY_MS', 'CUSTOMER_FINANCING_ENABLED', 'SEEDFI_MODE', 'SEEDFI_BASE_URL', 'SEEDFI_API_KEY'] as const;
+  const saved: Record<string, string | undefined> = {};
+
+  beforeAll(async () => {
+    seedfi = createServer((req, res) => {
+      let body = '';
+      req.on('data', (c) => (body += c));
+      req.on('end', () => {
+        calls.push({ bvn: (JSON.parse(body || '{}') as { bvn?: string }).bvn, key: req.headers['x-api-key'] as string });
+        res.setHeader('Content-Type', 'application/json');
+        res.end(JSON.stringify({ credit_score: { overall_seedfi_score: 705, reviewed_seedfi_score: 701.8, user_has_credit_history: true, ...(answerDummy ? { is_dummy_data: true } : {}) } }));
+      });
+    });
+    await new Promise<void>((r) => seedfi.listen(0, '127.0.0.1', r));
+    for (const k of KEYS) saved[k] = process.env[k];
+    Object.assign(process.env, { SANDBOX_DEMO_FINANCING: 'true', SANDBOX_DEMO_STEP_DELAY_MS: '0', CUSTOMER_FINANCING_ENABLED: 'false', SEEDFI_MODE: 'connected', SEEDFI_BASE_URL: `http://127.0.0.1:${(seedfi.address() as AddressInfo).port}`, SEEDFI_API_KEY: 'seedfi-staging-test-key' });
+    h = await createHarness();
+    mall = await onboardPartner(h, { name: 'SeedFi Staging Demo' });
+    // The per-BVN daily identity limit lives in the shared local Redis; repeated local runs of the whole suite
+    // can use it up for these test BVNs. Reset only those counters so this file stands on its own.
+    const redis = new Redis(process.env.REDIS_URL ?? 'redis://localhost:6379');
+    const keys = await redis.keys('rl:idv-bvn:*');
+    if (keys.length) await redis.del(...keys);
+    await redis.quit();
+  }, 180_000);
+
+  afterAll(async () => {
+    await h?.close();
+    seedfi?.close();
+    for (const k of KEYS) {
+      if (saved[k] === undefined) delete process.env[k];
+      else process.env[k] = saved[k];
+    }
+  });
+
+  async function toCreditCheck(order: string, who: { bvn: string; dob: string }) {
+    const created = await createCheckout(h, mall, cart(order, 100_000));
+    const c = await openCheckout(h, created.body.session_id as string);
+    await c.post('/consents', { consents: ['IDENTITY_VERIFICATION', 'CREDIT_ASSESSMENT', 'APPLICATION_PROCESSING'] });
+    c.bvn = who.bvn;
+    await c.post('/identity', { bvn: who.bvn, date_of_birth: who.dob });
+    await c.post('/identity/otp', { code: await latestOtp(h, c.sessionId) });
+    await verifyAccount(c);
+    await c.post('/income-profile', { income_profile: 'SALARY_EARNER' });
+    await monoStatement(h, c);
+    await drain(h, 2);
+    const app = await h.prisma.financingApplication.findUniqueOrThrow({ where: { reference: created.body.application_reference } });
+    return { c, app };
+  }
+
+  it('scores the test BVN with SeedFi staging and continues', async () => {
+    // Fresh test BVNs: a customer's still-valid score is reused instead of calling SeedFi again.
+    const { c, app } = await toCreditCheck(`SEEDFI-STG-${Date.now()}`, { bvn: '22200000017', dob: '1990-01-17' });
+    expect(calls.at(-1)).toMatchObject({ bvn: '22200000017', key: 'seedfi-staging-test-key' });
+    const a = await h.prisma.creditAssessment.findFirstOrThrow({ where: { applicationId: app.id }, orderBy: { createdAt: 'desc' } });
+    expect(a.score).toBe(701); // the reviewed score from SeedFi, rounded down (the simulator would have said 720)
+    expect((await c.state()).state).toBe('ELIGIBLE');
+  }, 120_000);
+
+  it('refuses a live (non-dummy) SeedFi answer in the demo', async () => {
+    answerDummy = false;
+    const { app } = await toCreditCheck(`SEEDFI-LIVE-${Date.now()}`, { bvn: '22200000018', dob: '1990-01-18' });
+    expect(calls.at(-1)?.bvn).toBe('22200000018');
+    answerDummy = true;
+    expect(await h.prisma.creditAssessment.count({ where: { applicationId: app.id, score: { not: null } } })).toBe(0);
+    expect(app.status).not.toBe('ELIGIBLE');
+  }, 120_000);
 });
