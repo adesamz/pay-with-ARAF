@@ -5,7 +5,7 @@ import { SMTPServer } from 'smtp-server';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { loadConfig } from '../src/config';
 import { createHarness, drain, type Harness } from './harness';
-import { cart, createCheckout, monoStatement, onboardPartner, openCheckout, verifyAccount, type OnboardedPartner } from './flows';
+import { acceptWithSignoff, cart, createCheckout, monoStatement, onboardPartner, openCheckout, verifyAccount, type OnboardedPartner } from './flows';
 
 /**
  * Email over SMTP (e.g. Brevo): a local SMTP server receives what Pay with ARAF sends — the checkout code
@@ -78,7 +78,7 @@ describe('Customer email over SMTP', () => {
     expect(started?.text).toMatch(/Nothing is approved yet/);
     expect(started?.text).toMatch(/₦100,000\.00/);
     const c = await openCheckout(h, created.body.session_id as string);
-    await c.post('/consents', { consents: ['IDENTITY_VERIFICATION', 'CREDIT_ASSESSMENT', 'APPLICATION_PROCESSING'] });
+    await c.post('/consents', { consents: ['ARAF_REGISTRATION_TERMS', 'ARAF_PRIVACY_NOTICE', 'IDENTITY_VERIFICATION', 'CREDIT_ASSESSMENT', 'APPLICATION_PROCESSING'] });
     c.bvn = bvn;
     expect((await c.post('/identity', { bvn, date_of_birth: dob })).status).toBe(200);
     // 1. The checkout code arrives by email (sandbox demo), not on the sandbox SMS inbox.
@@ -106,7 +106,7 @@ describe('Customer email over SMTP', () => {
     await drain(h, 2);
     const sel = await c.post('/offers/select', { tenor_months: 6 });
     expect(sel.status, JSON.stringify(sel.body)).toBe(200);
-    expect((await c.post('/offers/accept', { offer_id: sel.body.offer.id, accept_terms: true })).status).toBe(200);
+    expect((await acceptWithSignoff(c, sel.body.offer.id)).status).toBe(200);
     // The demo officer approves at ARAF; the customer gets the approval email.
     const approved = await until(() => inbox.find((m) => m.to === email && /financing approved/i.test(m.subject)), 25);
     expect(approved?.text).toMatch(/has been approved/i);

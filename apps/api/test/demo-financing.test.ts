@@ -6,7 +6,7 @@ import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { loadConfig } from '../src/config';
 import { createHarness, drain, type Harness } from './harness';
-import { cart, createCheckout, latestOtp, linkBackupCard, monoStatement, onboardPartner, openCheckout, verifyAccount, type CustomerAgent, type OnboardedPartner } from './flows';
+import { acceptWithSignoff, cart, createCheckout, latestOtp, linkBackupCard, monoStatement, onboardPartner, openCheckout, verifyAccount, type CustomerAgent, type OnboardedPartner } from './flows';
 
 /**
  * SANDBOX_DEMO_FINANCING: a Dear & Daily shopper goes through the whole simulated financing journey with a test BVN,
@@ -109,7 +109,7 @@ describe('Sandbox demo financing: Dear & Daily order to a simulated, verified re
       get: (path) => agent.get(`${base}${path}`),
       state: async () => (await agent.get(`${base}/state`)).body,
     };
-    expect((await c.post('/consents', { consents: ['IDENTITY_VERIFICATION', 'CREDIT_ASSESSMENT', 'APPLICATION_PROCESSING'] })).status).toBe(200);
+    expect((await c.post('/consents', { consents: ['ARAF_REGISTRATION_TERMS', 'ARAF_PRIVACY_NOTICE', 'IDENTITY_VERIFICATION', 'CREDIT_ASSESSMENT', 'APPLICATION_PROCESSING'] })).status).toBe(200);
     return { c, sessionId };
   }
   async function verifyBvn(x: { c: CustomerAgent; sessionId: string }, bvn: string, dob: string) {
@@ -148,7 +148,7 @@ describe('Sandbox demo financing: Dear & Daily order to a simulated, verified re
     };
 
     // A BVN that is not a sandbox test identity is refused: the demo never verifies a real person.
-    expect((await c.post('/consents', { consents: ['IDENTITY_VERIFICATION', 'CREDIT_ASSESSMENT', 'APPLICATION_PROCESSING'] })).status).toBe(200);
+    expect((await c.post('/consents', { consents: ['ARAF_REGISTRATION_TERMS', 'ARAF_PRIVACY_NOTICE', 'IDENTITY_VERIFICATION', 'CREDIT_ASSESSMENT', 'APPLICATION_PROCESSING'] })).status).toBe(200);
     const unknown = await c.post('/identity', { bvn: '22412345678', date_of_birth: '1990-01-01', gender: 'female' });
     expect(unknown.body.error?.code, JSON.stringify(unknown.body)).toBe('IDENTITY_MISMATCH');
 
@@ -164,7 +164,7 @@ describe('Sandbox demo financing: Dear & Daily order to a simulated, verified re
     expect((await c.state()).state).toBe('ELIGIBLE');
     const sel = await c.post('/offers/select', { tenor_months: 6 });
     expect(sel.status, JSON.stringify(sel.body)).toBe(200);
-    const acc = await c.post('/offers/accept', { offer_id: sel.body.offer.id, accept_terms: true });
+    const acc = await acceptWithSignoff(c, sel.body.offer.id);
     expect(acc.status, JSON.stringify(acc.body)).toBe(200);
     // Dear & Daily's signed purchase token was fetched, verified against the linked account, and used once.
     const tokens = await h.prisma.$queryRaw<Array<{ consumedAt: Date | null }>>`SELECT "consumedAt" FROM "dd_purchase_handoff_tokens" WHERE "orderReference" = ${order}`;
@@ -305,7 +305,7 @@ describe('Sandbox demo financing with the SeedFi staging key', () => {
   async function toCreditCheck(order: string, who: { bvn: string; dob: string }) {
     const created = await createCheckout(h, mall, cart(order, 100_000));
     const c = await openCheckout(h, created.body.session_id as string);
-    await c.post('/consents', { consents: ['IDENTITY_VERIFICATION', 'CREDIT_ASSESSMENT', 'APPLICATION_PROCESSING'] });
+    await c.post('/consents', { consents: ['ARAF_REGISTRATION_TERMS', 'ARAF_PRIVACY_NOTICE', 'IDENTITY_VERIFICATION', 'CREDIT_ASSESSMENT', 'APPLICATION_PROCESSING'] });
     c.bvn = who.bvn;
     await c.post('/identity', { bvn: who.bvn, date_of_birth: who.dob });
     await c.post('/identity/otp', { code: await latestOtp(h, c.sessionId) });

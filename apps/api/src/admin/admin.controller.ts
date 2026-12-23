@@ -17,6 +17,7 @@ import { ReportsService, parseRange } from '../reports/reports.service';
 import { AdminService } from './admin.service';
 import { WebhooksService } from '../webhooks/webhooks.service';
 import { ArafReportingService } from '../araf/araf-reporting.service';
+import { AccountService } from '../customer-account/account.service';
 
 const reason = z.object({ reason: z.string().min(3).max(1000) }).strict();
 const comment = z.object({ comment: z.string().min(3).max(1000) }).strict();
@@ -36,6 +37,7 @@ export class AdminController {
     private readonly arafReports: ArafReportingService,
     private readonly fees: FeesService,
     private readonly cards: BackupCardService,
+    private readonly accounts: AccountService,
     private readonly businessChecks: BusinessChecksService,
     @Inject(CONFIG) private readonly config: AppConfig,
   ) {}
@@ -46,6 +48,14 @@ export class AdminController {
   @Staff('report.read')
   overview(@Query() q: Record<string, string>) {
     return this.reports.executiveOverview(parseRange(q));
+  }
+
+  /** Customer acquisition metrics (aggregates only). Filters: from, to, partner_id. */
+  @Get('reports/customers')
+  @Staff('report.read')
+  customerMetrics(@Query() q: Record<string, string>) {
+    const r = parseRange(q);
+    return this.accounts.adminMetrics({ from: r.from, to: r.to, partnerId: q.partner_id || undefined });
   }
 
   @Get('reports/funnel')

@@ -38,6 +38,7 @@ export function TrackingStep() {
         <div className="flex flex-wrap items-center gap-2">
           <Badge tone={TONE[view.status.tone] ?? 'neutral'}>{view.status.label}</Badge>
           <span className="text-xs text-subtle">Updates automatically</span>
+          <DashboardButton />
         </div>
         {s === 'EXCEPTION' && <Alert tone="info" title="We’re resolving an issue">{view.exception?.message ?? 'We are resolving an issue with your application. No action is needed from you — we will contact you if anything is needed.'}</Alert>}
         {s !== 'EXCEPTION' && view.exception?.message && <Alert tone="warning">{view.exception.message}</Alert>}
@@ -508,5 +509,14 @@ export function EndedStep() {
         Back to {summary.partner.name}
       </MerchantLink>
     </StepCard>
+  );
+}
+
+/** Opens the customer's Pay with ARAF dashboard in its own tab (it uses the customer's own account sign-in). */
+function DashboardButton() {
+  return (
+    <Button size="sm" variant="secondary" onClick={() => { if (!window.open('/account', '_blank', 'noopener')) window.location.assign('/account'); }}>
+      Open my ARAF dashboard
+    </Button>
   );
 }

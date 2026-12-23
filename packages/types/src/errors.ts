@@ -61,6 +61,11 @@ export const ERRORS = {
   ACCOUNT_HAS_OTHER_BVN: E(409, 'Your Pay with ARAF account is already linked to a different BVN. Use the BVN on your account.', 'CUSTOMER'),
   CHECKOUT_OTHER_ACCOUNT: E(403, 'This checkout belongs to a different Dear & Daily account. Sign in to Dear & Daily as the customer who placed the order.', 'CUSTOMER'),
   LINK_TOKEN_USED: E(409, 'This checkout link has already been used. Start again from Dear & Daily.', 'CUSTOMER'),
+  // Customer account (ARAF identity, dashboard, sign-off)
+  REGISTRATION_TERMS_REQUIRED: E(422, 'Please accept the ARAF Terms and Conditions and acknowledge the Privacy Notice to create your account.', 'CUSTOMER'),
+  CUSTOMER_AUTH_FAILED: E(401, 'We could not sign you in with those details. Please check them and try again.', 'SECURITY'),
+  SIGNOFF_DECLARATION_REQUIRED: E(422, 'Please review the application summary and confirm the declaration to submit.', 'CUSTOMER'),
+  SIGNOFF_STALE: E(409, 'The application changed after you reviewed it. Please review the updated summary and confirm again.', 'CUSTOMER'),
   // Customer journey
   INVALID_BVN: E(422, 'Please enter a valid 11-digit BVN.', 'CUSTOMER'),
   IDENTITY_MISMATCH: E(422, 'We could not verify these details. Please check your BVN and date of birth.', 'CUSTOMER'),
